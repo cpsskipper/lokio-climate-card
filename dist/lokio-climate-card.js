@@ -1,11 +1,11 @@
 /*
  * Lokio Climate Card
  * Standalone Lovelace climate dashboard card for Home Assistant.
- * v0.4.1
+ * v0.4.3
  */
 
 const CARD_TAG = "lokio-climate-card";
-const VERSION = "0.4.1";
+const VERSION = "0.4.3";
 
 const MODE_LABELS = {
   cool: "Охлаждение",
@@ -1196,6 +1196,51 @@ class LokioClimateCard extends HTMLElement {
     return d;
   }
 
+  _timeTicks(minT, maxT, requestedCount) {
+    if (!requestedCount || !Number.isFinite(minT) || !Number.isFinite(maxT) || maxT < minT) return [];
+
+    const minute = 60000;
+    const hour = 60 * minute;
+    const span = maxT - minT;
+    const format = (t) => new Date(t).toLocaleTimeString([], {
+      hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    });
+
+    // Prefer actual whole local hours for long ranges, but only when enough
+    // distinct hour ticks fit inside the displayed (not merely configured)
+    // time range. Short ranges use minute precision so one hour with four
+    // labels never rounds to 09:00, 09:00, 10:00, 10:00.
+    const localHourFloor = (t) => {
+      const offset = new Date(t).getTimezoneOffset() * minute;
+      return Math.floor((t - offset) / hour) * hour + offset;
+    };
+    const hourlyStart = localHourFloor(minT);
+    const firstHour = hourlyStart < minT ? hourlyStart + hour : hourlyStart;
+    const lastHour = localHourFloor(maxT);
+    const hourlySlots = Math.max(0, Math.floor((lastHour - firstHour) / hour) + 1);
+    const useHours = span >= hour * Math.max(1, requestedCount - 1) &&
+      hourlySlots >= requestedCount;
+
+    const unit = useHours ? hour : minute;
+    // Include the actual endpoints in minute mode, even if they fall between
+    // minute boundaries; show their minute rather than rounding to a future time.
+    const first = useHours ? firstHour : Math.floor(minT / minute) * minute;
+    const last = useHours ? lastHour : Math.floor(maxT / minute) * minute;
+    const slots = Math.max(1, Math.floor((last - first) / unit) + 1);
+    const count = Math.min(requestedCount, slots);
+    return Array.from({ length: count }, (_, i) => {
+      const slot = count === 1 ? Math.round((slots - 1) / 2) : Math.round(i * (slots - 1) / (count - 1));
+      const tick = first + slot * unit;
+      let t = Math.max(minT, Math.min(maxT, tick));
+      if (!useHours && count > 1) {
+        if (i === 0) t = minT;
+        if (i === count - 1) t = maxT;
+      }
+      const ratio = count === 1 ? 0.5 : span > 0 ? (t - minT) / span : 0.5;
+      return { t, ratio, label: format(t) };
+    });
+  }
+
   _graphSvg(accent) {
     let points = this._cachedGraphPoints(this._history);
     const w = 640;
@@ -1350,7 +1395,7 @@ class LokioClimateCard extends HTMLElement {
       const trimmed = fixed.replace(/\.0+$/, "").replace(/(\.\d*?)0+$/, "$1");
       return `${trimmed}${unit ? ` ${unit}` : ""}`;
     };
-    const formatTime = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+    const formatTime = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
     const color = accent || "var(--climate-accent)";
     const showExtrema = this._config.graph.show_extrema !== false;
     const activityEnabled = this._activityEnabled();
@@ -1361,18 +1406,10 @@ class LokioClimateCard extends HTMLElement {
     const timeLabelCount = Number.isFinite(timeLabelCountRaw)
       ? Math.max(0, Math.min(8, Math.round(timeLabelCountRaw)))
       : 4;
-    const wholeHourEnd = new Date();
-    wholeHourEnd.setMinutes(0, 0, 0);
-    const endHourMs = wholeHourEnd.getTime();
-    const startHourMs = endHourMs - hours * 3600000;
-    const timeLabels = timeLabelCount > 0
-      ? Array.from({ length: timeLabelCount }, (_, i) => {
-          const ratio = timeLabelCount === 1 ? 0.5 : i / (timeLabelCount - 1);
-          const raw = startHourMs + (endHourMs - startHourMs) * ratio;
-          const aligned = Math.round(raw / 3600000) * 3600000;
-          return `<span>${this._escape(new Date(aligned).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }))}</span>`;
-        }).join("")
-      : "";
+    const ticks = this._timeTicks(minT, maxT, timeLabelCount);
+    const timeLabels = ticks.map((tick) =>
+      `<span style="--time-x:${(tick.ratio * 100).toFixed(3)}%">${this._escape(tick.label)}</span>`
+    ).join("");
 
     const showVerticalAxis = verticalAxis.show === true;
     const verticalAxisLabels = showVerticalAxis
@@ -1401,10 +1438,10 @@ class LokioClimateCard extends HTMLElement {
             <stop offset="65%" stop-color="white" stop-opacity="1" />
             <stop offset="100%" stop-color="white" stop-opacity="0" />
           </linearGradient>
-          <mask id="lokio-edge-mask">
+          <mask id="lokio-edge-mask" maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse" x="0" y="0" width="${w}" height="${h}">
             <rect width="100%" height="100%" fill="url(#lokio-x-mask)" />
           </mask>
-          <mask id="lokio-bottom-mask">
+          <mask id="lokio-bottom-mask" maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse" x="0" y="0" width="${w}" height="${h}">
             <rect width="100%" height="100%" fill="url(#lokio-y-mask)" />
           </mask>
           <clipPath id="lokio-graph-area-clip">
@@ -1423,7 +1460,7 @@ class LokioClimateCard extends HTMLElement {
         ${targetTemperaturePath ? `<g class="target-temperature-layer">${targetTemperaturePath}</g>` : ""}
       </svg>
       ${verticalAxisLabels}
-      ${timeLabels ? `<div class="graph-time-axis${showVerticalAxis ? " has-y-axis" : ""}" style="--time-label-count:${timeLabelCount}">${timeLabels}</div>` : ""}`;
+      ${timeLabels ? `<div class="graph-time-axis${showVerticalAxis ? " has-y-axis" : ""}" style="--time-label-count:${ticks.length}">${timeLabels}</div>` : ""}`;
   }
 
   _visibleSignature() {
@@ -1711,14 +1748,14 @@ class LokioClimateCard extends HTMLElement {
       .extrema-block { display:flex; flex-direction:column; gap:0; color:var(--lokio-button-card-state-color, var(--secondary-text-color)); font-family:inherit; font-size:8px; font-weight:400; line-height:10px; opacity:.9; }
       .max-block { align-items:flex-end; text-align:right; }
       .extrema-label, .extrema-value, .extrema-time { display:block; }
-      .graph-svg { position:absolute; left:-14px; right:-18px; bottom:12px; width:calc(100% + 32px); height:108px; display:block; overflow:visible; }
-      .graph-y-axis { position:absolute; left:-8px; top:35px; bottom:17px; display:flex; flex-direction:column; justify-content:space-between; align-items:flex-start; pointer-events:none; color:var(--lokio-button-card-state-color, var(--secondary-text-color)); font-size:9px; font-weight:400; line-height:10px; opacity:.82; z-index:3; }
+      .graph-svg { position:absolute; left:-14px; right:-18px; bottom:18px; width:calc(100% + 32px); height:102px; display:block; overflow:visible; }
+      .graph-y-axis { position:absolute; left:-8px; top:35px; bottom:23px; display:flex; flex-direction:column; justify-content:space-between; align-items:flex-start; pointer-events:none; color:var(--lokio-button-card-state-color, var(--secondary-text-color)); font-size:9px; font-weight:400; line-height:10px; opacity:.82; z-index:3; }
       .graph-y-axis span { white-space:nowrap; }
-      .graph-time-axis { position:absolute; left:-8px; right:-12px; bottom:4px; display:grid; grid-template-columns:repeat(var(--time-label-count), minmax(0,1fr)); align-items:end; pointer-events:none; color:var(--lokio-button-card-state-color, var(--secondary-text-color)); font-size:9px; font-weight:400; line-height:10px; opacity:.82; z-index:3; }
-      .graph-time-axis span { min-width:0; text-align:center; white-space:nowrap; }
-      .graph-time-axis span:first-child { text-align:left; padding-left:6px; }
-      .graph-time-axis.has-y-axis span:first-child { padding-left:44px; }
-      .graph-time-axis span:last-child { text-align:right; }
+      .graph-time-axis { position:absolute; left:-8px; right:-12px; bottom:4px; height:10px; display:block; pointer-events:none; color:var(--lokio-button-card-state-color, var(--secondary-text-color)); font-size:9px; font-weight:400; line-height:10px; opacity:.82; z-index:3; }
+      .graph-time-axis span { position:absolute; bottom:0; left:clamp(13px, var(--time-x), calc(100% - 13px)); transform:translateX(-50%); text-align:center; white-space:nowrap; }
+      .graph-time-axis span:first-child { left:clamp(18px, var(--time-x), calc(100% - 13px)); }
+      .graph-time-axis.has-y-axis span:first-child { left:clamp(56px, var(--time-x), calc(100% - 13px)); }
+      .graph-time-axis span:only-child, .graph-time-axis.has-y-axis span:only-child { left:50%; }
       .graph-empty { height:145px; display:flex; align-items:center; justify-content:center; color:var(--secondary-text-color); font-size:11px; opacity:.7; }
       .target { grid-area:target; transform:translate(8px, -22px); height:140px; align-self:center; display:grid; grid-template-rows:38px 38px 25px 38px; row-gap:2px; justify-items:center; align-items:center; }
       .target-btn { width:38px; height:38px; padding:0; border-radius:12px; background:var(--lokio-climate-control-background, color-mix(in srgb, var(--primary-text-color) 6%, transparent)); border:1px solid var(--lokio-climate-control-border, var(--divider-color)); box-shadow:none; cursor:pointer; display:grid; place-items:center; line-height:0; }

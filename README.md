@@ -2,7 +2,7 @@
 
 Standalone multi-room climate card for Home Assistant dashboards.
 
-**Current version: 0.4.1**
+**Current version: 0.4.3**
 
 Lokio Climate Card combines room selection, climate state, temperature/humidity/CO₂ sensors, target-temperature controls, device status and a Recorder history graph in one custom card. Selected room and graph metric are stored locally in the browser, so no helper entities or synchronization automation are required.
 
@@ -90,7 +90,7 @@ graph:
 
 Omit `vertical_axis.min` and `vertical_axis.max` (or use `null`) to keep automatic scaling for temperature, humidity and CO₂. A fixed range applies to every metric.
 
-`smoothing: 0` draws the unsmoothed line. Values from `0.1` to `0.25` provide light smoothing; `1` is the strongest smoothing. `time_labels: 0` hides the time scale. `vertical_axis.min` and `vertical_axis.max` set a fixed Y range; `vertical_axis.show` shows or hides the two Y-axis labels.
+`smoothing: 0` draws the unsmoothed line. Values from `0.1` to `0.25` provide light smoothing; `1` is the strongest smoothing. `time_labels: 0` hides the time scale. For long intervals, labels use whole local hours where possible; for short intervals, they use minutes (for example 09:26, 09:46, 10:06, 10:26 for a one-hour graph). Labels follow the actual plotted time range; when a very short range has fewer unique minutes than requested, the card displays fewer labels. `vertical_axis.min` and `vertical_axis.max` set a fixed Y range; `vertical_axis.show` shows or hides the two Y-axis labels.
 
 ### Performance and history refresh
 
@@ -110,7 +110,7 @@ For normal use, keep `refresh_seconds: 300`. You may lower it if historical corr
 
 ### Sensors with an unchanged value
 
-Recorder stores state changes, so an unchanged sensor might have just one recorded value for the whole graph period. Version 0.4.1 uses the current numeric state and its `last_changed` timestamp to draw a horizontal line over the known unchanged interval. The line can cover the full period if the value has not changed since before the window began. Missing or unavailable values do not produce a fabricated line. This also allows the existing activity fill and setpoint line to be displayed for a constant temperature, humidity or CO₂ sensor.
+Recorder stores state changes, so an unchanged sensor might have just one recorded value for the whole graph period. Version 0.4.1 uses the current numeric state and its `last_changed` timestamp to draw a horizontal line over the known unchanged interval. The line can cover the full period if the value has not changed since before the window began. Missing or unavailable values do not produce a fabricated line. Version 0.4.2 uses explicit SVG viewport mask bounds so a perfectly horizontal sensor line remains visible even with a zero-height geometric bounding box. This also allows the existing activity fill and setpoint line to be displayed for a constant temperature, humidity or CO₂ sensor.
 
 ### Device activity shading
 

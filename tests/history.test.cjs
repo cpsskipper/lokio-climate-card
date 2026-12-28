@@ -458,3 +458,83 @@ test("real varying history is not replaced by a horizontal line", async () => {
   assert.notEqual(m[2], m[4]);
   assert.equal(h.card._history.length, 2);
 });
+
+
+test("flat sensor line uses nondegenerate viewport mask bounds", async () => {
+  const h = flatSetup();
+  await tick();
+  const html = h.card._graphSvg("#ff9d45");
+  assert.match(html, /<mask id="lokio-edge-mask" maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse" x="0" y="0" width="640" height="124">/);
+  assert.match(html, /<g mask="url\(#lokio-edge-mask\)">\s*<path d="M0\.0,([\d.]+) L640\.0,\1" fill="none" stroke="#ff9d45"/);
+});
+
+test("one-hour timeline uses distinct minute labels instead of duplicate whole hours", () => {
+  const { card } = harness();
+  const end = new Date(2026, 0, 2, 10, 26, 12).getTime();
+  const start = end - 60 * MIN;
+  const ticks = card._timeTicks(start, end, 4);
+  assert.deepEqual(Array.from(ticks, t => t.label), ["09:26", "09:46", "10:06", "10:26"]);
+  assert.equal(ticks[0].ratio, 0);
+  assert.equal(ticks[3].ratio, 1);
+  for (const n of [2, 3, 5, 8]) {
+    const labels = Array.from(card._timeTicks(start, end, n), t => t.label);
+    assert.equal(labels.length, n);
+    assert.equal(new Set(labels).size, n);
+  }
+});
+
+test("long timeline keeps whole local hours and actual in-range tick positions", () => {
+  const { card } = harness();
+  const end = new Date(2026, 0, 2, 10, 26, 12).getTime();
+  const start = end - 24 * 60 * MIN;
+  const ticks = card._timeTicks(start, end, 5);
+  assert.equal(ticks.length, 5);
+  assert.ok(ticks.every(t => t.label.endsWith(":00") && t.t >= start && t.t <= end));
+  assert.ok(ticks.every(t => Math.abs(t.ratio - (t.t - start) / (end - start)) < 1e-10));
+  assert.equal(new Set(Array.from(ticks, t => t.label)).size, 5);
+});
+
+test("very short history uses fewer unique labels and midnight is 00:00", () => {
+  const { card } = harness();
+  const start = new Date(2026, 0, 2, 23, 59, 15).getTime();
+  const end = start + 2 * MIN;
+  const ticks = card._timeTicks(start, end, 8);
+  assert.deepEqual(Array.from(ticks, t => t.label), ["23:59", "00:00", "00:01"]);
+  assert.equal(card._timeTicks(start, end, 0).length, 0);
+  const tiny = card._timeTicks(start, start + 5000, 8);
+  assert.equal(tiny.length, 1);
+  assert.equal(tiny[0].ratio, 0.5);
+});
+
+test("actual plotted time range controls timeline when sparse data is stretched", async () => {
+  const h = setup(false);
+  await tick();
+  const end = new Date(2026, 0, 2, 10, 26, 12).getTime();
+  h.advance(end - h.now());
+  h.card._config.graph.hours_to_show = 1;
+  h.card._config.graph.time_labels = 4;
+  h.card._history = [
+    { t: end - 9 * MIN, v: 23.9 },
+    { t: end - 6 * MIN, v: 24.2 },
+    { t: end - 3 * MIN, v: 24.4 },
+    { t: end, v: 24.6 },
+  ];
+  const svg = h.card._graphSvg("#fff");
+  const timeline = /class="graph-time-axis"[^>]*>(.*?)<\/div>/s.exec(svg)[1];
+  assert.deepEqual([...timeline.matchAll(/>([^<]+)<\/span>/g)].map(m => m[1]), ["10:17", "10:20", "10:23", "10:26"]);
+  assert.match(timeline, /--time-x:0\.000%/);
+  assert.match(timeline, /--time-x:100\.000%/);
+});
+
+test("plot lower edge rises six pixels without moving upper edge or time labels", () => {
+  const rule = /\.graph-svg \{([^}]+)\}/.exec(source)[1];
+  const bottom = Number(/bottom:(\d+)px/.exec(rule)[1]);
+  const height = Number(/height:(\d+)px/.exec(rule)[1]);
+  assert.equal(bottom, 18);
+  assert.equal(height, 102);
+  assert.equal(bottom + height, 12 + 108);
+  const timeline = /\.graph-time-axis \{([^}]+)\}/.exec(source)[1];
+  assert.match(timeline, /bottom:4px; height:10px/);
+  assert.ok(bottom - (4 + 10) >= 4);
+  assert.match(source, /\.graph-y-axis \{[^}]*top:35px; bottom:23px/);
+});

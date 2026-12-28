@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.3
+
+- Fix duplicate whole-hour time labels on short graph intervals by switching to minute precision when needed.
+- Generate timeline labels from the actual plotted time range, retaining whole local hours for longer intervals where possible; limit labels to distinct minute positions.
+- Raise only the lower edge of the SVG plot by 6 px to leave space for the time labels; preserve its upper edge and move the lower Y-axis label with the plot.
+- Preserve the 0.4.2 mask fix and existing YAML settings.
+
+## 0.4.2
+
+- Fix invisible perfectly horizontal sensor paths: use explicit SVG viewport mask bounds instead of the zero-height path bounding box. Preserve edge fading and activity fill.
+
 ## 0.4.1
 
 - Fix graphs with a single or absent Recorder sample when the sensor has a known, unchanged numeric state.

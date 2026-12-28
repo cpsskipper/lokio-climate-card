@@ -21,7 +21,7 @@ graph:
   # 0 = no smoothing; 1 = strongest smoothing.
   smoothing: 0
 
-  # Number of whole-hour time labels. 0 hides the time scale.
+  # Number of time labels (minutes for short ranges, whole hours for longer ranges). 0 hides the time scale.
   time_labels: 5
 
   line_width: 2
