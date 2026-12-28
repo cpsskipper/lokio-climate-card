@@ -506,7 +506,7 @@ test("very short history uses fewer unique labels and midnight is 00:00", () => 
   assert.equal(tiny[0].ratio, 0.5);
 });
 
-test("actual plotted time range controls timeline when sparse data is stretched", async () => {
+test("sparse data retains its position in the shared rolling timeline", async () => {
   const h = setup(false);
   await tick();
   const end = new Date(2026, 0, 2, 10, 26, 12).getTime();
@@ -521,9 +521,15 @@ test("actual plotted time range controls timeline when sparse data is stretched"
   ];
   const svg = h.card._graphSvg("#fff");
   const timeline = /class="graph-time-axis"[^>]*>(.*?)<\/div>/s.exec(svg)[1];
-  assert.deepEqual([...timeline.matchAll(/>([^<]+)<\/span>/g)].map(m => m[1]), ["10:17", "10:20", "10:23", "10:26"]);
+  assert.deepEqual([...timeline.matchAll(/>([^<]+)<\/span>/g)].map(m => m[1]), ["09:26", "09:46", "10:06", "10:26"]);
   assert.match(timeline, /--time-x:0\.000%/);
   assert.match(timeline, /--time-x:100\.000%/);
+  assert.match(svg, /<path d="M544\.0,/);
+  h.card._selectedMetric = "humidity";
+  h.card._history = [{ t: end - 60 * MIN, v: 48 }, { t: end, v: 47 }];
+  const humidity = h.card._graphSvg("#fff");
+  assert.equal(/class="graph-time-axis"[^>]*>(.*?)<\/div>/s.exec(humidity)[1], timeline);
+
 });
 
 test("plot lower edge rises six pixels without moving upper edge or time labels", () => {

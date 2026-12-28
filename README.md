@@ -2,7 +2,7 @@
 
 Standalone multi-room climate card for Home Assistant dashboards.
 
-**Current version: 0.4.3**
+**Current version: 0.4.4**
 
 Lokio Climate Card combines room selection, climate state, temperature/humidity/CO₂ sensors, target-temperature controls, device status and a Recorder history graph in one custom card. Selected room and graph metric are stored locally in the browser, so no helper entities or synchronization automation are required.
 
@@ -90,7 +90,7 @@ graph:
 
 Omit `vertical_axis.min` and `vertical_axis.max` (or use `null`) to keep automatic scaling for temperature, humidity and CO₂. A fixed range applies to every metric.
 
-`smoothing: 0` draws the unsmoothed line. Values from `0.1` to `0.25` provide light smoothing; `1` is the strongest smoothing. `time_labels: 0` hides the time scale. For long intervals, labels use whole local hours where possible; for short intervals, they use minutes (for example 09:26, 09:46, 10:06, 10:26 for a one-hour graph). Labels follow the actual plotted time range; when a very short range has fewer unique minutes than requested, the card displays fewer labels. `vertical_axis.min` and `vertical_axis.max` set a fixed Y range; `vertical_axis.show` shows or hides the two Y-axis labels.
+`smoothing: 0` draws the unsmoothed line. Values from `0.1` to `0.25` provide light smoothing; `1` is the strongest smoothing. `time_labels: 0` hides the time scale. For long intervals, labels use whole local hours where possible; for short intervals, they use minutes (for example 09:26, 09:46, 10:06, 10:26 for a one-hour graph). All metrics share the rolling `hours_to_show` window ending at the current time; sparse history is not stretched. `vertical_axis.min` and `vertical_axis.max` set a fixed Y range; `vertical_axis.show` shows or hides the two Y-axis labels.
 
 ### Performance and history refresh
 

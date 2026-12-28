@@ -46,7 +46,7 @@ graph:
 
 | Option | Description |
 | --- | --- |
-| `hours_to_show` | Recorder history window in hours |
+| `hours_to_show` | Rolling history window in hours ending at the current time, shared by all metrics |
 | `points` | Optional maximum number of source points; `null` keeps all available points |
 | `smoothing` | Line smoothing from `0` to `1` |
 | `time_labels` | Maximum number of time labels (0–8); `0` hides the time scale. Short intervals use minute precision; longer intervals use whole local hours where possible. |

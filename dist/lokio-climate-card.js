@@ -1,11 +1,11 @@
 /*
  * Lokio Climate Card
  * Standalone Lovelace climate dashboard card for Home Assistant.
- * v0.4.3
+ * v0.4.4
  */
 
 const CARD_TAG = "lokio-climate-card";
-const VERSION = "0.4.3";
+const VERSION = "0.4.4";
 
 const MODE_LABELS = {
   cool: "Охлаждение",
@@ -1260,7 +1260,6 @@ class LokioClimateCard extends HTMLElement {
     const liveSensor = this._entity(this._selectedSensorEntity());
     const liveValue = this._numeric(liveSensor?.state);
     const liveSince = Date.parse(liveSensor?.last_changed);
-    let constantInterval = false;
     const agreesWithHistory = !points.length || points[points.length - 1].v === liveValue;
     if (Number.isFinite(liveValue) && Number.isFinite(liveSince) &&
         liveSince < configuredEndT && agreesWithHistory &&
@@ -1271,26 +1270,16 @@ class LokioClimateCard extends HTMLElement {
         { t: Math.max(configuredStartT, liveSince), v: liveValue },
         { t: configuredEndT, v: liveValue },
       ];
-      constantInterval = true;
     }
 
     if (!points || points.length < 2) {
       return `<div class="graph-empty">${this._historyLoading ? "Загрузка истории…" : "Нет данных графика"}</div>`;
     }
 
-    // Use the configured time window when enough history is available. If HA
-    // only returns a short recent fragment (for example just after startup),
-    // stretch that available fragment across the graph instead of collapsing
-    // it into a nearly vertical line at the right edge.
-    const visiblePoints = points.filter((p) => p.t >= configuredStartT && p.t <= configuredEndT);
-    const domainPoints = visiblePoints.length >= 2 ? visiblePoints : points;
-    const dataMinT = domainPoints[0].t;
-    const dataMaxT = domainPoints[domainPoints.length - 1].t;
-    const dataSpan = Math.max(1, dataMaxT - dataMinT);
-    const configuredSpan = hours * 3600000;
-    const useDataDomain = !constantInterval && dataSpan < configuredSpan * 0.35;
-    const minT = useDataDomain ? dataMinT : configuredStartT;
-    const maxT = useDataDomain ? dataMaxT : configuredEndT;
+    // All metrics and activity layers share the same rolling time window.
+    // Sparse history retains its actual timestamps instead of stretching.
+    const minT = configuredStartT;
+    const maxT = configuredEndT;
 
     // Keep the real extrema for the Min/Max labels, but use a robust range for
     // automatic Y scaling. A single bad Recorder sample must not flatten the

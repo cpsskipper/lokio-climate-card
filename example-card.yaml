@@ -11,7 +11,7 @@ reset_metric_on_room_change: true
 
 # Built-in Recorder graph.
 graph:
-  # History window in hours.
+  # Rolling history window in hours ending now, shared by all metrics.
   hours_to_show: 24
 
   # null = keep all available Recorder state changes.

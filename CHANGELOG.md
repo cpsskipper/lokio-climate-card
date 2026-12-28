@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.4
+
+- Use the same rolling `hours_to_show` time window for every metric, activity overlay and target line. Do not stretch sparse sensor history.
+- Preserve activity detection, graph geometry and caching.
+
 ## 0.4.3
 
 - Fix duplicate whole-hour time labels on short graph intervals by switching to minute precision when needed.
