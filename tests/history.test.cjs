@@ -453,9 +453,8 @@ test("unavailable sensor with one old numeric history row does not invent a curr
 test("real varying history is not replaced by a horizontal line", async () => {
   const h = flatSetup({ history: "varying", since: 6 * 60 * MIN, activity: false });
   await tick();
-  const m = horizontalPath(h.card._graphSvg("#fff"));
-  assert.ok(m);
-  assert.notEqual(m[2], m[4]);
+  const html = h.card._graphSvg("#fff");
+  assert.match(html, /<path d="M320\.0,([-\d.]+) L480\.0,([-\d.]+) L640\.0,\2" fill="none" stroke="#fff"/);
   assert.equal(h.card._history.length, 2);
 });
 
@@ -543,4 +542,15 @@ test("plot lower edge rises six pixels without moving upper edge or time labels"
   assert.match(timeline, /bottom:4px; height:10px/);
   assert.ok(bottom - (4 + 10) >= 4);
   assert.match(source, /\.graph-y-axis \{[^}]*top:35px; bottom:23px/);
+});
+
+ test("varying history extends flat to now even with smoothing, but unavailable state does not", async () => {
+  const h = flatSetup({ history: "varying", since: 6 * 60 * MIN, activity: false });
+  await tick();
+  h.card._history = [{t:h.now()-12*60*MIN,v:22},{t:h.now()-9*60*MIN,v:23},{t:h.now()-6*60*MIN,v:23.8}];
+  const html = h.card._graphSvg("#fff");
+  assert.match(html, /<path d="M320\.0,[^"]*480\.0,([-\d.]+) L640\.0,\1" fill="none" stroke="#fff"/);
+  h.states[h.sensor] = state("unavailable", h.now());
+  h.card.hass = h.hass();
+  assert.doesNotMatch(h.card._graphSvg("#fff"), /<path d="M320\.0,[^"]* L640\.0,[^"]*" fill="none" stroke="#fff"/);
 });

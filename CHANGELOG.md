@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.5
+
+- Extend the confirmed current sensor value horizontally to the present after varying history, without stretching timestamps or smoothing the flat tail.
+- Retain the known start-of-window value when available. Preserve activity timing and target lines.
+
 ## 0.4.4
 
 - Use the same rolling `hours_to_show` time window for every metric, activity overlay and target line. Do not stretch sparse sensor history.

@@ -1,11 +1,11 @@
 /*
  * Lokio Climate Card
  * Standalone Lovelace climate dashboard card for Home Assistant.
- * v0.4.4
+ * v0.4.5
  */
 
 const CARD_TAG = "lokio-climate-card";
-const VERSION = "0.4.4";
+const VERSION = "0.4.5";
 
 const MODE_LABELS = {
   cool: "Охлаждение",
@@ -1272,6 +1272,22 @@ class LokioClimateCard extends HTMLElement {
       ];
     }
 
+    // Keep the last known boundary sample even when downsampling removed it.
+    const seed = this._history.findLast(p => p.t <= configuredStartT);
+    points = points.filter(p => p.t >= configuredStartT && p.t <= configuredEndT);
+    if (seed && (!points.length || points[0].t > configuredStartT)) {
+      points = [{ t: configuredStartT, v: seed.v }, ...points];
+    }
+    // Extend only the confirmed current numeric state. Never extrapolate an
+    // unavailable sensor or bridge a mismatch with stale Recorder history.
+    const lastSample = points[points.length - 1];
+    const extendToNow = lastSample && Number.isFinite(liveValue) &&
+      Number.isFinite(liveSince) && liveSince <= lastSample.t &&
+      lastSample.v === liveValue && lastSample.t < configuredEndT;
+    if (extendToNow && points.length === 1) {
+      points = [...points, { t: configuredEndT, v: liveValue }];
+    }
+
     if (!points || points.length < 2) {
       return `<div class="graph-empty">${this._historyLoading ? "Загрузка истории…" : "Нет данных графика"}</div>`;
     }
@@ -1370,9 +1386,15 @@ class LokioClimateCard extends HTMLElement {
       return `<div class="graph-empty">Нет данных графика</div>`;
     }
 
-    const line = this._graphPath(coords);
+    let line = this._graphPath(coords);
     const first = coords[0];
-    const last = coords[coords.length - 1];
+    let last = coords[coords.length - 1];
+    // Append a straight segment AFTER smoothing to avoid overshoot on a
+    // long unchanged tail. The same path bounds the activity fill.
+    if (extendToNow && last.t < maxT) {
+      last = { ...last, x: x(maxT), t: maxT };
+      line += ` L${last.x.toFixed(1)},${last.y.toFixed(1)}`;
+    }
     const area = `${line} L${last.x.toFixed(1)},${h} L${first.x.toFixed(1)},${h} Z`;
     const metricMeta = SENSOR_META[this._selectedMetric] || {};
     const sensor = this._currentRoom()?.sensors?.[this._selectedMetric];
