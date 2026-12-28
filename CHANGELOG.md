@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.6
+
+- Replace Catmull–Rom with time-aware, shape-preserving PCHIP interpolation to prevent loops and artificial extrema on irregular sensor histories.
+- Preserve the smoothing setting, flat segments, rolling timeline and activity clipping.
+
 ## 0.4.5
 
 - Extend the confirmed current sensor value horizontally to the present after varying history, without stretching timestamps or smoothing the flat tail.

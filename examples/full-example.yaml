@@ -22,7 +22,7 @@ graph:
   points: null
 
   # 0 = no smoothing; 1 = strongest smoothing.
-  smoothing: 0
+  smoothing: 0 # 0 = linear, 1 = full shape-preserving PCHIP
 
   # Number of time labels (minutes for short ranges, whole hours for longer ranges). 0 hides the time scale.
   time_labels: 5

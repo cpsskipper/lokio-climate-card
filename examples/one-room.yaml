@@ -5,7 +5,7 @@ storage_key: bedroom_climate
 graph:
   hours_to_show: 24
   points: null
-  smoothing: 0
+  smoothing: 0 # 0 = linear, 1 = full shape-preserving PCHIP
   time_labels: 5
   line_width: 2
   show_extrema: true

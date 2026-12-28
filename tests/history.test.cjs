@@ -554,3 +554,45 @@ test("plot lower edge rises six pixels without moving upper edge or time labels"
   h.card.hass = h.hass();
   assert.doesNotMatch(h.card._graphSvg("#fff"), /<path d="M320\.0,[^"]* L640\.0,[^"]*" fill="none" stroke="#fff"/);
 });
+
+// Check the actual serialized SVG controls, including coordinate rounding.
+for (const smoothing of [0, 0.1, 0.5, 0.8, 1]) {
+  test(`shape-preserving graph at smoothing ${smoothing}`, () => {
+    const { card } = harness();
+    card._config = { graph: { smoothing } };
+    const series = [
+      [[0,80],[380,79],[381,65],[382,40],[640,70]],
+      [[0,20],[1,90],[300,90],[301,10],[640,10]],
+      [[0,50],[0.02,49],[0.04,48],[640,10]],
+      [[0,10],[1,20],[2,30],[640,40]],
+      [[0,40],[10,40],[640,40]],
+    ];
+    let seed = 12345;
+    const random = () => ((seed = (Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
+    for (let k=0;k<100;k++) {
+      let x=0;
+      series.push(Array.from({length:12},()=>[x+=10**(random()*4-2),random()*120]));
+    }
+    for (const pairs of series) {
+      const coords = pairs.map(([x,y])=>({x,y}));
+      const commands = card._graphPath(coords).match(/[MLC][^MLC]*/g);
+      assert.equal(commands.length, coords.length);
+      const round = x=>Number(x.toFixed(1));
+      for(let i=1;i<commands.length;i++) {
+        const nums=commands[i].slice(1).trim().split(/[ ,]+/).map(Number);
+        const [x0,y0]=pairs[i-1].map(round), [x1,y1]=pairs[i].map(round);
+        assert.deepEqual(nums.slice(-2),[x1,y1]);
+        if(commands[i][0]==='C') {
+          const [a,b,c,d]=nums;
+          assert.ok(x0<=a && a<=c && c<=x1);
+          assert.ok([b,d].every(y=>y>=Math.min(y0,y1)&&y<=Math.max(y0,y1)));
+          for(let j=0;j<=20;j++) {
+            const t=j/20,u=1-t;
+            const dy=3*(u*u*(b-y0)+2*u*t*(d-b)+t*t*(y1-d));
+            assert.ok(dy*Math.sign(y1-y0)>=-0.31);
+          }
+        } else if(smoothing===0 || y0===y1) assert.equal(commands[i][0],'L');
+      }
+    }
+  });
+}

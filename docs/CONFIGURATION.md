@@ -48,7 +48,7 @@ graph:
 | --- | --- |
 | `hours_to_show` | Rolling history window in hours ending at the current time, shared by all metrics; confirmed unchanged values extend to the present |
 | `points` | Optional maximum number of source points; `null` keeps all available points |
-| `smoothing` | Line smoothing from `0` to `1` |
+| `smoothing` | Shape-preserving PCHIP smoothing from `0` (linear) to `1` (full); no time reversal or overshoot |
 | `time_labels` | Maximum number of time labels (0–8); `0` hides the time scale. Short intervals use minute precision; longer intervals use whole local hours where possible. |
 | `line_width` | Graph line width |
 | `show_extrema` | Show Min/Max values and times |

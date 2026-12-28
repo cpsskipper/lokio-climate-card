@@ -1,11 +1,11 @@
 /*
  * Lokio Climate Card
  * Standalone Lovelace climate dashboard card for Home Assistant.
- * v0.4.5
+ * v0.4.6
  */
 
 const CARD_TAG = "lokio-climate-card";
-const VERSION = "0.4.5";
+const VERSION = "0.4.6";
 
 const MODE_LABELS = {
   cool: "Охлаждение",
@@ -1178,20 +1178,45 @@ class LokioClimateCard extends HTMLElement {
         `${d}${i === 0 ? "M" : " L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`, "");
     }
 
-    // Catmull-Rom -> cubic Bezier. `smoothing` scales the control-point
-    // distance: 0 = raw/angular, 1 = the original fully smoothed curve.
-    const scale = smoothing / 6;
+    // Shape-preserving PCHIP on the actual time (x) intervals.
+    // Fixed one-third x controls make x linear in the Bezier parameter.
+    // Blend PCHIP with the straight segment for partial smoothing.
+    const n = coords.length;
+    const widths = [], slopes = [], tangents = new Array(n).fill(0);
+    for (let i = 0; i < n - 1; i += 1) {
+      widths.push(coords[i + 1].x - coords[i].x);
+      slopes.push(widths[i] > 0 ? (coords[i + 1].y - coords[i].y) / widths[i] : 0);
+    }
+    const endpoint = (h0, h1, d0, d1) => {
+      if (!(h0 > 0 && h1 > 0) || !d0) return 0;
+      const m = ((2 * h0 + h1) * d0 - h0 * d1) / (h0 + h1);
+      if (Math.sign(m) !== Math.sign(d0)) return 0;
+      return Math.sign(d0) * Math.min(Math.abs(m), 3 * Math.abs(d0));
+    };
+    tangents[0] = endpoint(widths[0], widths[1], slopes[0], slopes[1]);
+    tangents[n - 1] = endpoint(widths[n - 2], widths[n - 3], slopes[n - 2], slopes[n - 3]);
+    for (let i = 1; i < n - 1; i += 1) {
+      const a = slopes[i - 1], b = slopes[i];
+      if (widths[i - 1] <= 0 || widths[i] <= 0 || !a || !b || Math.sign(a) !== Math.sign(b)) continue;
+      const w1 = 2 * widths[i] + widths[i - 1];
+      const w2 = widths[i] + 2 * widths[i - 1];
+      tangents[i] = (w1 + w2) / (w1 / a + w2 / b);
+    }
     let d = `M${coords[0].x.toFixed(1)},${coords[0].y.toFixed(1)}`;
-    for (let i = 0; i < coords.length - 1; i += 1) {
-      const p0 = coords[i - 1] || coords[i];
-      const p1 = coords[i];
-      const p2 = coords[i + 1];
-      const p3 = coords[i + 2] || p2;
-      const cp1x = p1.x + (p2.x - p0.x) * scale;
-      const cp1y = p1.y + (p2.y - p0.y) * scale;
-      const cp2x = p2.x - (p3.x - p1.x) * scale;
-      const cp2y = p2.y - (p3.y - p1.y) * scale;
-      d += ` C${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${p2.x.toFixed(1)},${p2.y.toFixed(1)}`;
+    for (let i = 0; i < n - 1; i += 1) {
+      const p1 = coords[i], p2 = coords[i + 1], h = widths[i];
+      if (!(h > 0) || p1.y === p2.y) {
+        d += ` L${p2.x.toFixed(1)},${p2.y.toFixed(1)}`;
+        continue;
+      }
+      const slope = slopes[i];
+      const m1 = slope + smoothing * (tangents[i] - slope);
+      const m2 = slope + smoothing * (tangents[i + 1] - slope);
+      const lo = Math.min(p1.y, p2.y), hi = Math.max(p1.y, p2.y);
+      const clampY = v => Math.max(lo, Math.min(hi, v));
+      const cp1y = clampY(p1.y + h * m1 / 3);
+      const cp2y = clampY(p2.y - h * m2 / 3);
+      d += ` C${(p1.x + h / 3).toFixed(1)},${cp1y.toFixed(1)} ${(p2.x - h / 3).toFixed(1)},${cp2y.toFixed(1)} ${p2.x.toFixed(1)},${p2.y.toFixed(1)}`;
     }
     return d;
   }
