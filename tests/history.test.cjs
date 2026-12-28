@@ -1,0 +1,460 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const fs = require("node:fs");
+const path = require("node:path");
+const source = fs.readFileSync(path.join(__dirname, "../lokio-climate-card.js"), "utf8");
+
+const START = Date.parse("2026-01-02T12:00:00Z");
+const MIN = 60000;
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const state = (value, t, attributes = {}) => ({
+  state: String(value), last_changed: new Date(t).toISOString(),
+  last_updated: new Date(t).toISOString(), attributes,
+});
+
+function harness() {
+  let now = START, Card, intervalCount = 0;
+  class Clock extends Date {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  }
+  class Host {
+    constructor() { this.isConnected = true; }
+    attachShadow() { this.shadowRoot = {}; }
+  }
+  const context = {
+    Date: Clock, HTMLElement: Host, window: {},
+    customElements: { get: () => undefined, define: (_, ctor) => { Card = ctor; } },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    requestAnimationFrame: () => 1,
+    setInterval: () => ++intervalCount, clearInterval: () => {},
+    setTimeout, clearTimeout, console: { info() {}, warn() {} },
+  };
+  vm.runInNewContext(source, context);
+  return { card: new Card(), advance: ms => { now += ms; }, now: () => now,
+    intervals: () => intervalCount };
+}
+
+const setup = (activity = true) => {
+  const h = harness();
+  const t = h.now();
+  const climate = "climate.vent", temp = "sensor.temp", humidity = "sensor.humidity", co2 = "sensor.co2";
+  const config = {
+    reset_metric_on_room_change: false,
+    graph: { refresh_seconds: 300, points: 120, activity: { enabled: activity } },
+    rooms: [
+      { id: "one", name: "One", climate, hrv: climate, radiator: "switch.rad",
+        sensors: { temperature: temp, humidity, co2 } },
+      { id: "two", name: "Two", climate, hrv: climate,
+        sensors: { temperature: "sensor.temp2" } },
+    ],
+  };
+  const db = {
+    [temp]: Array.from({ length: 10 }, (_, i) => state(20 + i / 10, t - (600 - i * 60) * MIN)),
+    "sensor.temp2": [state(22, t - 600 * MIN), state(23, t - 60 * MIN)],
+    [humidity]: [state(40, t - 600 * MIN), state(42, t - MIN)],
+    [co2]: [state(600, t - 600 * MIN), state(700, t - MIN)],
+    [climate]: [
+      state("fan_only", t - 600 * MIN, { hvac_action: "fan", temperature: 22, humidity: 45 }),
+      ...Array.from({ length: 100 }, (_, i) =>
+        state("fan_only", t - (599 - i * 5) * MIN, { hvac_action: i % 2 ? "idle" : "fan", temperature: 22, humidity: 45 })),
+      state("off", t - 90 * MIN, { hvac_action: "off", temperature: 22, humidity: 45 }),
+      state("fan_only", t - 60 * MIN, { hvac_action: "fan", temperature: 23, humidity: 46 }),
+    ],
+    "switch.rad": [state("on", t - 600 * MIN), state("off", t - MIN)],
+  };
+  let requests = [], failure = false;
+  const states = Object.fromEntries(Object.entries(db).map(([id, rows]) => [id, rows.at(-1)]));
+  const callApi = async (_, url) => {
+    const u = new URL(url, "http://ha.test/");
+    const id = u.searchParams.get("filter_entity_id");
+    const start = Date.parse(decodeURIComponent(u.pathname.split("/").at(-1)));
+    const end = Date.parse(u.searchParams.get("end_time"));
+    requests.push({ id, start, end, attrs: !u.searchParams.has("no_attributes") });
+    if (failure) throw Error("Recorder temporarily unavailable");
+    const rows = db[id] || [];
+    const seed = rows.filter(r => Date.parse(r.last_updated) < start).at(-1);
+    return [[...(seed ? [{ ...seed, last_updated: new Date(start).toISOString(), last_changed: new Date(start).toISOString() }] : []),
+      ...rows.filter(r => {
+        const time = Date.parse(r.last_updated);
+        return time >= start && time <= end;
+      })]];
+  };
+  const hass = () => ({ states: { ...states }, callApi, callService: async () => {} });
+  h.card.setConfig(config);
+  h.card.hass = hass();
+  return { ...h, config, db, states, requests, hass, climate, temp, humidity, co2,
+    fail: v => { failure = v; } };
+};
+
+test("one request for shared HRV and target; no full reload on sensor/HA updates", async () => {
+  const h = setup();
+  await tick();
+  assert.equal(h.requests.length, 3); // sensor, HRV/target, radiator
+  assert.equal(h.requests.filter(r => r.id === h.climate).length, 1);
+  assert.equal(h.requests.find(r => r.id === h.climate).attrs, true);
+  assert.equal(h.requests.find(r => r.id === h.temp).attrs, false);
+  assert.equal(h.requests.find(r => r.id === "switch.rad").attrs, false);
+  for (let i = 0; i < 50; i++) {
+    h.advance(1000);
+    h.states[h.temp] = state(21 + i / 100, h.now());
+    h.states["sensor.unrelated"] = state(i, h.now());
+    h.card.hass = h.hass();
+  }
+  await tick();
+  assert.equal(h.requests.length, 3);
+  assert.equal(h.card._history.at(-1).v, 21.49);
+  assert.equal(h.card._historyLoading, false);
+});
+
+test("cached graphs show immediately on room and metric changes", async () => {
+  const h = setup();
+  await tick();
+  const original = h.card._history;
+  h.card._selectMetric("humidity");
+  await tick();
+  const wet = h.card._history;
+  assert.equal(wet.at(-1).v, 42);
+  h.card._selectMetric("temperature");
+  assert.equal(h.card._history, original);
+  h.card._selectRoom("two");
+  await tick();
+  assert.equal(h.card._history.at(-1).v, 23);
+  h.card._selectRoom("one");
+  assert.equal(h.card._history, original);
+  h.card._selectMetric("humidity");
+  assert.equal(h.card._history, wet);
+  assert.equal(h.requests.length, 5);
+  assert.equal(h.requests.filter(r => r.id === h.climate).length, 1);
+});
+
+test("incremental requests overlap by two minutes; hourly full reconciliation", async () => {
+  const h = setup();
+  await tick();
+  const initial = h.requests[0];
+  const oldLength = h.card._history.length;
+  h.advance(5 * MIN);
+  const recent = state(21.3, h.now() - 1000);
+  h.states[h.temp] = recent;
+  h.db[h.temp].push(recent);
+  h.card.hass = h.hass();
+  await tick();
+  const delta = h.requests.filter(r => r.id === h.temp).at(-1);
+  assert.equal(delta.start, initial.end - 2 * MIN);
+  assert.equal(delta.end - delta.start, 7 * MIN);
+  assert.equal(h.card._history.length, oldLength + 1); // no extra boundary point
+  assert.equal(h.card._history.at(-1).v, 21.3);
+  h.advance(60 * MIN);
+  h.card.hass = h.hass();
+  await tick();
+  const full = h.requests.filter(r => r.id === h.temp).at(-1);
+  assert.equal(full.end - full.start, 24 * 60 * MIN);
+});
+
+test("activity and target preserve changes and continuous climate modes", async () => {
+  const h = setup();
+  await tick();
+  const ac = h.card._activityHistory.hrv;
+  assert.equal(ac.length, 3);
+  assert.equal(ac[1].state, "off");
+  const rects = h.card._activityRects(h.now() - 24 * 60 * MIN, h.now(), 640, 124);
+  // Two HRV blocks with a real OFF between; one radiator block.
+  assert.equal((rects.match(/<rect /g) || []).length, 3);
+  const graph = h.card._graphSvg("#fff");
+  assert.match(graph, /clip-path="url\(#lokio-graph-area-clip\)"/);
+  assert.match(graph, /target-temperature-line/);
+  h.card._selectMetric("humidity");
+  await tick();
+  assert.match(h.card._graphSvg("#fff"), /target-temperature-line/);
+  h.card._selectMetric("co2");
+  await tick();
+  assert.doesNotMatch(h.card._graphSvg("#fff"), /target-temperature-line/);
+  h.card._selectMetric("humidity");
+  h.states[h.climate] = state("fan_only", h.now(), { hvac_action: "fan", temperature: 23, humidity: null });
+  h.card.hass = h.hass();
+  assert.doesNotMatch(h.card._graphSvg("#fff"), /target-temperature-line/);
+});
+
+test("disabled activity makes only a sensor request and restores ordinary fill", async () => {
+  const h = setup(false);
+  await tick();
+  assert.equal(h.requests.length, 1);
+  const graph = h.card._graphSvg("#fff");
+  assert.match(graph, /fill="url\(#lokio-fill\)"/);
+  assert.doesNotMatch(graph, /class="activity-layer"/);
+  assert.doesNotMatch(graph, /target-temperature-line/);
+});
+
+test("failed refresh retains last history and does not retry each HA event", async () => {
+  const h = setup();
+  await tick();
+  const first = h.card._history;
+  const activity = h.card._activityHistory;
+  h.advance(5 * MIN);
+  h.fail(true);
+  h.card.hass = h.hass();
+  await tick();
+  assert.equal(h.card._history, first);
+  assert.equal(h.card._activityHistory, activity);
+  const total = h.requests.length;
+  h.card.hass = h.hass();
+  await tick();
+  assert.equal(h.requests.length, total);
+});
+
+test("rapid selection and config changes do not publish outdated requests", async () => {
+  const h = harness();
+  const pending = new Map();
+  const callApi = (_, url) => new Promise(resolve => {
+    const id = new URL(url, "http://ha.test/").searchParams.get("filter_entity_id");
+    pending.set(id, resolve);
+  });
+  const config = { rooms: [{ id: "a", name: "A", climate: "climate.a", sensors: { temperature: "sensor.a", humidity: "sensor.b" } }] };
+  h.card.setConfig(config);
+  h.card.hass = { states: {}, callApi };
+  h.card._selectMetric("humidity");
+  pending.get("sensor.b")([[state(41, h.now() - MIN), state(42, h.now())]]);
+  await tick();
+  assert.equal(h.card._history.at(-1).v, 42);
+  pending.get("sensor.a")([[state(20, h.now() - MIN), state(21, h.now())]]);
+  await tick();
+  assert.equal(h.card._history.at(-1).v, 42);
+  h.card._selectMetric("temperature");
+  assert.equal(h.card._history.at(-1).v, 21);
+  h.card.setConfig({ rooms: [{ id: "c", name: "C", climate: "climate.c", sensors: { temperature: "sensor.c" } }] });
+  const obsolete = pending.get("sensor.c");
+  h.card.setConfig({ rooms: [{ id: "d", name: "D", climate: "climate.d", sensors: { temperature: "sensor.d" } }] });
+  obsolete([[state(11, h.now() - MIN), state(12, h.now())]]);
+  pending.get("sensor.d")([[state(30, h.now() - MIN), state(31, h.now())]]);
+  await tick();
+  assert.equal(h.card._history.at(-1).v, 31);
+});
+
+test("graph cache bypasses SVG generation for unchanged inputs", async () => {
+  const h = setup(false);
+  await tick();
+  const original = h.card._graphSvg.bind(h.card);
+  let calls = 0;
+  h.card._graphSvg = color => { calls++; return original(color); };
+  h.card._graphMarkup("#fff");
+  h.card._graphMarkup("#fff");
+  h.states["sensor.unrelated"] = state(100, h.now());
+  h.card.hass = h.hass();
+  h.card._graphMarkup("#fff");
+  assert.equal(calls, 1);
+  h.states[h.temp] = state(23, h.now() + 1);
+  h.card.hass = h.hass();
+  h.card._graphMarkup("#fff");
+  assert.equal(calls, 2);
+});
+
+test("live device stop and target change appear without another network request", async () => {
+  const h = setup();
+  await tick();
+  h.advance(MIN);
+  h.states[h.climate] = state("off", h.now(), { hvac_action: "off", temperature: 24, humidity: 48 });
+  h.card.hass = h.hass();
+  assert.equal(h.card._activityHistory.hrv.at(-1).state, "off");
+  assert.equal(h.card._activityHistory.target.at(-1).temperature, 24);
+  assert.equal(h.requests.length, 3);
+});
+
+test("regular UI updates preserve sensor button and event handler identity", async () => {
+  const h = setup();
+  await tick();
+  // Minimal DOM model: validate the card's actual update/handler code without
+  // requiring Chromium or installing dependencies in the HACS repository.
+  class Node {
+    constructor(dataset = {}) {
+      this.dataset = dataset;
+      this.attributes = new Map();
+      this.classes = new Set();
+      this.classList = { toggle: (cls, active) => active ? this.classes.add(cls) : this.classes.delete(cls) };
+      this.textContent = "";
+      this.children = new Map();
+      this.htmlWrites = 0;
+    }
+    set innerHTML(html) { this.html = html; this.htmlWrites++; }
+    get innerHTML() { return this.html || ""; }
+    getAttribute(name) { return this.attributes.get(name) || null; }
+    setAttribute(name, val) { this.attributes.set(name, val); }
+    querySelector(selector) {
+      if (!this.children.has(selector)) this.children.set(selector, new Node());
+      return this.children.get(selector);
+    }
+  }
+  const dom = new Node();
+  const sensor = new Node({ metric: "temperature", entity: h.temp });
+  const humidity = new Node({ metric: "humidity", entity: h.humidity });
+  const device = new Node({ deviceKind: "hrv", deviceEntity: h.climate });
+  const selectors = {
+    ".sensor": [sensor, humidity],
+    "[data-device-kind]": [device],
+    "[data-device-entity]": [device],
+    "[data-room]": [new Node({ room: "one" }), new Node({ room: "two" })],
+    "[data-target-delta]": [new Node({ targetDelta: "0.5" })],
+  };
+  dom.querySelectorAll = selector => selectors[selector] || [];
+  dom.getElementById = () => dom.querySelector("#header");
+  h.card.shadowRoot = dom;
+  h.card._render();
+  assert.equal(dom.htmlWrites, 1);
+  assert.match(dom.innerHTML, /isolation:isolate/);
+  const handler = sensor.onpointerdown;
+  const up = sensor.onpointerup;
+  assert.equal(typeof handler, "function");
+  h.advance(1000);
+  h.states[h.temp] = state(21.3, h.now());
+  h.card.hass = h.hass();
+  h.card._render();
+  assert.equal(dom.htmlWrites, 1);
+  assert.equal(sensor.onpointerdown, handler);
+  assert.equal(sensor.onpointerup, up);
+  assert.match(sensor.querySelector("span").textContent, /21\.3/);
+  // Tap the other sensor: graph/active class change, not the DOM structure.
+  humidity.onpointerdown({ button: 0, pointerId: 1, clientX: 0, clientY: 0 });
+  humidity.onpointerup({ pointerId: 1 });
+  await tick();
+  h.card._render();
+  assert.equal(h.card._selectedMetric, "humidity");
+  assert.equal(dom.htmlWrites, 1);
+  assert.equal(humidity.classes.has("active"), true);
+  assert.equal(sensor.classes.has("active"), false);
+  assert.equal(sensor.onpointerdown, handler);
+  assert.equal(dom.querySelector(".graph").htmlWrites, 2);
+});
+
+test("hidden setpoint does not stretch the automatic temperature scale", async () => {
+  const h = setup(false);
+  await tick();
+  h.card._config.graph.vertical_axis.show = true;
+  h.states[h.climate] = state("fan_only", h.now(), { temperature: 90 });
+  h.card.hass = h.hass();
+  const html = h.card._graphSvg("#fff");
+  const max = /class="y-max">([^<]+)</.exec(html)[1];
+  assert.ok(Number.parseFloat(max) < 30);
+});
+
+test("unknown climate snapshots after explicit OFF do not create phantom HRV activity", async () => {
+  const h = setup();
+  await tick();
+  h.advance(MIN);
+  h.states[h.climate] = state("off", h.now(), { hvac_action: "off" });
+  h.card.hass = h.hass();
+  h.advance(MIN);
+  h.states[h.climate] = state("unavailable", h.now());
+  h.card.hass = h.hass();
+  assert.equal(h.card._activityHistory.hrv.at(-1).state, "off");
+});
+
+test("live samples arriving during the first Recorder request are retained", async () => {
+  const h = harness();
+  let resolve;
+  const callApi = () => new Promise(r => { resolve = r; });
+  h.card.setConfig({ rooms: [{ id: "a", name: "A", climate: "climate.a", sensors: { temperature: "sensor.a" } }] });
+  const first = state(21, h.now() - MIN);
+  h.card.hass = { states: { "sensor.a": first }, callApi };
+  h.advance(MIN);
+  h.card.hass = { states: { "sensor.a": state(22, h.now()) }, callApi };
+  resolve([[state(20, h.now() - 3 * MIN), first]]);
+  await tick();
+  assert.equal(h.card._history.at(-1).v, 22);
+  assert.equal(h.card._history.length, 3);
+});
+
+function flatSetup({ history = "seed", since = 48 * 60 * MIN, value = 23.8, activity = true } = {}) {
+  const h = harness();
+  const t = h.now();
+  const sensor = "sensor.flat";
+  const climate = "climate.room";
+  const radiator = "switch.radiator";
+  const states = {
+    [sensor]: state(value, t - since),
+    [climate]: state("heat", t - 48 * 60 * MIN, { hvac_action: "heating", temperature: 22 }),
+    [radiator]: state("on", t - 48 * 60 * MIN),
+  };
+  const requests = [];
+  const callApi = async (_, url) => {
+    const u = new URL(url, "http://ha.test/");
+    const id = u.searchParams.get("filter_entity_id");
+    requests.push(id);
+    if (id === sensor && history === "empty") return [[]];
+    if (id === sensor && history === "varying") {
+      return [[state(22, t - 12 * 60 * MIN), state(value, t - since)]];
+    }
+    const row = states[id];
+    if (!row) return [[]];
+    const start = Date.parse(decodeURIComponent(u.pathname.split("/").at(-1)));
+    const sampleTime = Math.max(start, Date.parse(row.last_changed));
+    return [[{ ...row, last_changed: new Date(sampleTime).toISOString(), last_updated: new Date(sampleTime).toISOString() }]];
+  };
+  const hass = () => ({ states: { ...states }, callApi });
+  h.card.setConfig({
+    graph: { hours_to_show: 24, points: 40, smoothing: 0.8, activity: { enabled: activity } },
+    rooms: [{ id: "flat", name: "Flat", climate, radiator, sensors: { temperature: sensor } }],
+  });
+  h.card.hass = hass();
+  return { ...h, states, hass, sensor, requests };
+}
+function horizontalPath(html) {
+  return /<path d="M([\d.]+),([-\d.]+) L([\d.]+),([-\d.]+)" fill="none" stroke="#fff"/.exec(html);
+}
+
+test("single Recorder sample for a stable 48-hour sensor draws a full-day horizontal graph", async () => {
+  const h = flatSetup();
+  await tick();
+  assert.equal(h.card._history.length, 1);
+  const html = h.card._graphSvg("#fff");
+  const m = horizontalPath(html);
+  assert.ok(m, "expected a horizontal graph path");
+  assert.equal(m[1], "0.0");
+  assert.equal(m[3], "640.0");
+  assert.equal(m[2], m[4]);
+  assert.match(html, /class="activity-layer"/);
+  assert.match(html, /class="target-temperature-line"/);
+  assert.match(html, /23\.8 °C/);
+  assert.equal(h.card._history.length, 1, "display endpoints must not pollute Recorder cache");
+});
+
+test("stable current state without Recorder rows can draw its confirmed interval", async () => {
+  const h = flatSetup({ history: "empty", activity: false });
+  await tick();
+  assert.equal(h.card._history.length, 0);
+  const html = h.card._graphMarkup("#fff");
+  assert.equal(horizontalPath(html)[1], "0.0");
+  assert.equal(horizontalPath(html)[3], "640.0");
+  assert.match(html, /fill="url\(#lokio-fill\)"/);
+  const count = h.requests.length;
+  h.states[h.sensor] = state("unavailable", h.now());
+  h.card.hass = h.hass();
+  assert.match(h.card._graphMarkup("#fff"), /Нет данных графика/);
+  assert.equal(h.requests.length, count, "availability changes must not force new Recorder requests");
+});
+
+test("single recently changed sensor draws only its confirmed six-hour interval", async () => {
+  const h = flatSetup({ since: 6 * 60 * MIN, activity: false });
+  await tick();
+  const m = horizontalPath(h.card._graphSvg("#fff"));
+  assert.ok(m);
+  assert.equal(m[1], "480.0"); // six hours of a 24-hour window
+  assert.equal(m[3], "640.0");
+  assert.equal(m[2], m[4]);
+});
+
+test("unavailable sensor with one old numeric history row does not invent a current value", async () => {
+  const h = flatSetup({ activity: false });
+  await tick();
+  h.states[h.sensor] = state("unknown", h.now());
+  h.card.hass = h.hass();
+  assert.match(h.card._graphSvg("#fff"), /Нет данных графика/);
+});
+
+test("real varying history is not replaced by a horizontal line", async () => {
+  const h = flatSetup({ history: "varying", since: 6 * 60 * MIN, activity: false });
+  await tick();
+  const m = horizontalPath(h.card._graphSvg("#fff"));
+  assert.ok(m);
+  assert.notEqual(m[2], m[4]);
+  assert.equal(h.card._history.length, 2);
+});

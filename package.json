@@ -1,6 +1,6 @@
 {
   "name": "lokio-climate-card",
-  "version": "0.3.36",
+  "version": "0.4.1",
   "description": "Standalone multi-room climate card for Home Assistant dashboards",
   "license": "MIT",
   "private": false,
@@ -11,6 +11,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "check": "node --check lokio-climate-card.js && node --check dist/lokio-climate-card.js"
+    "check": "node --check lokio-climate-card.js && node --check dist/lokio-climate-card.js && node --test tests/*.test.cjs",
+    "test": "node --test tests/*.test.cjs"
   }
 }

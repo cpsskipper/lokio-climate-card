@@ -2,7 +2,7 @@
 
 Standalone multi-room climate card for Home Assistant dashboards.
 
-**Current version: 0.3.35**
+**Current version: 0.4.1**
 
 Lokio Climate Card combines room selection, climate state, temperature/humidity/CO₂ sensors, target-temperature controls, device status and a Recorder history graph in one custom card. Selected room and graph metric are stored locally in the browser, so no helper entities or synchronization automation are required.
 
@@ -14,10 +14,11 @@ Lokio Climate Card combines room selection, climate state, temperature/humidity/
 - temperature, humidity and CO₂ sensors, plus custom sensor definitions;
 - tap a sensor to switch the graph, hold for Home Assistant `more-info`;
 - built-in Recorder history graph with Min/Max, smoothing and time labels;
-- optional Home Assistant-style graph activity shading for AC and radiator operation (`switch` or `climate`);
+- optional Home Assistant-style graph activity shading for AC, radiator and HRV operation (`switch` or `climate`);
 - target-temperature controls, optionally hidden per room;
 - separate AC, radiator and HRV/ventilation device indicators;
 - fixed or state-dependent MDI icons and colors;
+- lazy in-memory history cache, shared entity requests and incremental Recorder refreshes;
 - no `input_select` helpers required;
 - no `button-card`, `mini-graph-card`, `config-template-card` or `card-mod` dependency.
 
@@ -75,8 +76,8 @@ graph:
   # Optional fixed vertical scale. `show` controls only the labels.
   vertical_axis:
     show: false
-    min: 18
-    max: 28
+    min: null
+    max: null
 
   refresh_seconds: 300
 
@@ -87,7 +88,29 @@ graph:
 
 `points: null` uses all available Recorder state changes after the card's built-in cleanup. Increasing `points` cannot create measurements that are not present in Recorder.
 
+Omit `vertical_axis.min` and `vertical_axis.max` (or use `null`) to keep automatic scaling for temperature, humidity and CO₂. A fixed range applies to every metric.
+
 `smoothing: 0` draws the unsmoothed line. Values from `0.1` to `0.25` provide light smoothing; `1` is the strongest smoothing. `time_labels: 0` hides the time scale. `vertical_axis.min` and `vertical_axis.max` set a fixed Y range; `vertical_axis.show` shows or hides the two Y-axis labels.
+
+### Performance and history refresh
+
+Version 0.4.0 changes the way the card updates, without requiring any new YAML options:
+
+- The displayed sensor and climate values update immediately from Home Assistant's live state. The room's existing DOM and touch handlers are retained while its values change.
+- History is loaded on demand for the selected room/metric, then cached in memory per entity and data type. Returning to a previously visited graph can display its cached history immediately.
+- If the same climate entity is used for HRV and the target setpoint, or in several rooms, the card reuses the same cache and in-flight request.
+- `refresh_seconds` (default 300, minimum 30) controls how often Recorder is refreshed, rather than refetching the whole window after every state change.
+- After the first full-window request, regular requests fetch only the recent tail with a 120-second overlap. A full-window reconciliation occurs on the next refresh after an hour; a longer inactive period can also require a full refresh. This is intended to recover delayed Recorder writes.
+- Live changes are appended while requests are running; a failed refresh retains the last cached history and backs off before retrying.
+- Repeated identical device snapshots and setpoints are compressed into transitions. Sensor history keeps its measurements and the same optional point limit/smoothing settings. The graph SVG is regenerated only when its input or rolling time window changes.
+
+The history cache exists only for the lifetime of the card instance, not in localStorage. Reloading the dashboard starts a new cache. Activity mode still requires additional history for configured devices, but disabled features do not make those requests.
+
+For normal use, keep `refresh_seconds: 300`. You may lower it if historical corrections need to appear sooner or raise it to reduce Recorder queries; current sensor values and live activity remain responsive either way.
+
+### Sensors with an unchanged value
+
+Recorder stores state changes, so an unchanged sensor might have just one recorded value for the whole graph period. Version 0.4.1 uses the current numeric state and its `last_changed` timestamp to draw a horizontal line over the known unchanged interval. The line can cover the full period if the value has not changed since before the window began. Missing or unavailable values do not produce a fabricated line. This also allows the existing activity fill and setpoint line to be displayed for a constant temperature, humidity or CO₂ sensor.
 
 ### Device activity shading
 
@@ -113,9 +136,9 @@ graph:
       opacity: 0.95
 ```
 
-`ac`, `radiator` and `hrv` may each point to either a `switch` or a `climate` entity. For a `climate` entity the card prefers historical `hvac_action`; AC supports `cooling`, `heating`, `drying` and `fan`, radiator uses `heating`, and HRV supports `cooling`, `heating` and `fan`. For a `switch`, `on` intervals are shaded. When historical `hvac_action` is unavailable, the card has a conservative fallback to the climate mode state. If `activity.enabled` is `false`, these extra history requests and activity layers are not used.
+`ac`, `radiator` and `hrv` may each point to either a `switch` or a `climate` entity. For a switch, only `on` intervals are shaded. For climate entities, the entity state (HVAC mode) takes priority: an explicit `off` ends activity; `hvac_action: idle` does not end an active mode. For composite modes such as `auto` and `heat_cool`, the last real action can select the activity color. Transient missing/unknown/unavailable values carry forward the known mode, including OFF, where possible. If activity mode is disabled, these extra history requests and activity layers are not used.
 
-The activity renderer tolerates Recorder attribute-only rows that omit `hvac_action`: it keeps the last known action until Home Assistant records an explicit `idle` or `off` state. This avoids artificial gaps during continuous heating, cooling or ventilation.
+Activity colors are clipped below the selected sensor line; the ordinary gradient fill is not drawn at the same time. Consecutive identical states are combined before drawing so dense Recorder snapshots cannot create artificial seams or gaps.
 
 While activity mode is enabled, the card draws a metric-aware climate setpoint step line. On the temperature graph it uses the room climate entity's `temperature` attribute. On the humidity graph it uses the `humidity` attribute only when that attribute is exposed by the climate entity. No setpoint line is drawn on CO2 or other sensor graphs. The line is enabled by default inside activity mode and uses green (`#66bb6a`) by default. Configure it with `activity.target_temperature.enabled`, `color`, `line_width`, and `opacity`.
 
@@ -331,6 +354,8 @@ lokio-climate-card/
 │   ├── custom-icons.yaml
 │   ├── full-example.yaml
 │   └── one-room.yaml
+├── tests/
+│   └── history.test.cjs
 ├── .gitignore
 ├── CHANGELOG.md
 ├── CONTRIBUTING.md
@@ -342,6 +367,10 @@ lokio-climate-card/
 ├── lokio-climate-card.js
 └── package.json
 ```
+
+## Development checks
+
+With Node.js 22 or later, run `npm run check` to validate both JavaScript copies and run the dependency-free automated history, graph and UI-update regression tests. No Home Assistant credentials or real history files are needed.
 
 ## License
 

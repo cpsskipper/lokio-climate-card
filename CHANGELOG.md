@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.4.1
+
+- Fix graphs with a single or absent Recorder sample when the sensor has a known, unchanged numeric state.
+- Draw a horizontal line only over the confirmed unchanged interval, using the current HA state and its `last_changed` timestamp.
+- Preserve the configured time window, activity fill, target line, and all 0.4.0 cache optimizations. No new configuration is needed.
+
+## 0.4.0
+
+- Performance: retain the room DOM, sensor controls and listeners when HA state changes; update only changed labels, classes and icons.
+- Cache graph markup and prepared sensor points; ignore HA updates unrelated to the visible card.
+- Cache sensor and activity histories per entity and data type; share requests across rooms and across HRV/target roles.
+- Respect `graph.refresh_seconds`: incremental Recorder refresh with a 120-second overlap, periodic complete-window reconciliation, and immediate live updates.
+- Keep cached data on request failure, retry with backoff, and prevent stale asynchronous results from replacing another room or configuration.
+- Compact identical device snapshots and target setpoints into transitions, preserving continuous activity shading, real OFF periods and sensor detail.
+- Keep temperature/humidity setpoints metric-specific, prevent a hidden setpoint from stretching automatic graph scale, and treat null targets as unavailable.
+- Keep a known OFF mode through transient unavailable climate readings.
+- Preserve the 0.3.37 layout, stacking context, touch behavior and existing YAML configuration. No new required settings or debug/export code.
+- Add dependency-free automated regression tests and update configuration documentation.
+
+## 0.3.37
+- Isolated card stacking context to prevent sensor controls appearing above external popups.
+- Preserved sensor touch priority over the graph.
+- Synchronized root and dist JavaScript builds, including activity history loading.
+
 ## 0.3.36
 - Fixed activity history loading after the debug code was removed from the 0.3.35 release.
 - Restored the history API helper used by AC, radiator, HRV and target-temperature activity layers.

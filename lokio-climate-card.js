@@ -1,11 +1,11 @@
 /*
  * Lokio Climate Card
  * Standalone Lovelace climate dashboard card for Home Assistant.
- * v0.3.36
+ * v0.4.1
  */
 
 const CARD_TAG = "lokio-climate-card";
-const VERSION = "0.3.36";
+const VERSION = "0.4.1";
 
 const MODE_LABELS = {
   cool: "Охлаждение",
@@ -73,20 +73,21 @@ class LokioClimateCard extends HTMLElement {
     this._selectedRoomId = null;
     this._selectedMetric = "temperature";
     this._history = [];
-    this._historyEntity = null;
-    this._historyFetchedAt = 0;
     this._historyLoading = false;
     this._activityHistory = { ac: [], radiator: [], hrv: [], target: [] };
     this._activityHistoryRoomId = null;
-    // Activity history is cached per room. A single global activity buffer caused
-    // races when switching rooms while another room's history request was still
-    // in flight (most visible as a missing target-temperature line).
+    // One cache per entity and data type, shared by every room in this card.
+    this._historyCache = new Map();
     this._activityHistoryByRoom = new Map();
-    this._activityLoadingRooms = new Set();
+    this._emptyRows = [];
     this._renderQueued = false;
+    this._renderRoom = null;
+    this._graphCache = null;
+    this._preparedCache = null;
+    this._uiSignature = null;
+    this._refreshTimer = null;
     this._holdTimer = null;
     this._holdTriggered = false;
-    this._lastSensorStates = new Map();
   }
 
   setConfig(config) {
@@ -156,52 +157,76 @@ class LokioClimateCard extends HTMLElement {
     };
 
     this._config = normalized;
+    // Configuration changes invalidate requests from the previous configuration.
+    this._historyCache = new Map();
+    this._activityHistoryByRoom = new Map();
+    this._history = this._emptyRows;
+    this._historyLoading = false;
+    this._activityHistory = { ac: [], radiator: [], hrv: [], target: [] };
+    this._activityHistoryRoomId = null;
+    this._renderRoom = null;
+    this._graphCache = null;
+    this._preparedCache = null;
+    this._uiSignature = null;
     this._restoreUiState();
     this._ensureValidSelection();
+    this._startRefreshTimer();
+    this._refreshSelected();
     this._queueRender();
-    // Home Assistant can assign hass before setConfig on some dashboard updates.
-    // Start history requests here as well so activity bands are not missed.
-    if (this._hass) {
-      this._maybeLoadHistory(true);
-      this._maybeLoadActivityHistory(true);
-    }
+  }
+
+  connectedCallback() {
+    this._startRefreshTimer();
+    this._refreshSelected();
+    this._queueRender();
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._refreshTimer);
+    this._refreshTimer = null;
+    clearTimeout(this._holdTimer);
+    this._holdTimer = null;
+    this._holdTriggered = false;
   }
 
   set hass(hass) {
-    const previous = this._hass;
     this._hass = hass;
     if (!this._config) return;
-
+    if (!hass) {
+      this._uiSignature = null;
+      this._queueRender();
+      return;
+    }
     this._ensureValidSelection();
-    this._queueRender();
-
-    const entityId = this._selectedSensorEntity();
-    if (entityId) {
-      const currentState = hass?.states?.[entityId]?.state;
-      const previousState = previous?.states?.[entityId]?.state;
-      this._maybeLoadHistory(currentState !== previousState);
+    // Update only entities that have already been requested (lazy cache).
+    // High-frequency attribute updates that do not change relevant data are
+    // ignored, including climate entities with rapidly changing diagnostics.
+    for (const entry of this._historyCache.values()) this._captureLive(entry);
+    this._refreshSelected();
+    const signature = this._visibleSignature();
+    if (signature !== this._uiSignature) {
+      this._uiSignature = signature;
+      this._queueRender();
     }
+  }
 
-    if (this._activityEnabled()) {
-      const room = this._currentRoom();
-      const acNow = room?.ac ? hass?.states?.[room.ac] : null;
-      const acPrev = room?.ac ? previous?.states?.[room.ac] : null;
-      const radiatorNow = room?.radiator ? hass?.states?.[room.radiator] : null;
-      const radiatorPrev = room?.radiator ? previous?.states?.[room.radiator] : null;
-      const hrvNow = room?.hrv ? hass?.states?.[room.hrv] : null;
-      const hrvPrev = room?.hrv ? previous?.states?.[room.hrv] : null;
-      const climateNow = room?.climate ? hass?.states?.[room.climate] : null;
-      const climatePrev = room?.climate ? previous?.states?.[room.climate] : null;
-      const activityChanged =
-        acNow?.state !== acPrev?.state ||
-        acNow?.attributes?.hvac_action !== acPrev?.attributes?.hvac_action ||
-        radiatorNow?.state !== radiatorPrev?.state ||
-        radiatorNow?.attributes?.hvac_action !== radiatorPrev?.attributes?.hvac_action ||
-        hrvNow?.state !== hrvPrev?.state ||
-        hrvNow?.attributes?.hvac_action !== hrvPrev?.attributes?.hvac_action ||
-        climateNow?.attributes?.temperature !== climatePrev?.attributes?.temperature;
-      this._maybeLoadActivityHistory(activityChanged);
-    }
+  _refreshMs() {
+    return Math.max(30, Number(this._config?.graph?.refresh_seconds) || 300) * 1000;
+  }
+
+  _windowMs() {
+    return Math.max(1, Number(this._config?.graph?.hours_to_show) || 24) * 3600000;
+  }
+
+  _startRefreshTimer() {
+    clearInterval(this._refreshTimer);
+    this._refreshTimer = null;
+    if (!this.isConnected || !this._config) return;
+    // The timer also refreshes the rolling time axis if HA sends no events.
+    this._refreshTimer = setInterval(() => {
+      this._refreshSelected();
+      this._queueRender();
+    }, Math.min(30000, this._refreshMs()));
   }
 
   getCardSize() {
@@ -310,67 +335,18 @@ class LokioClimateCard extends HTMLElement {
       this._selectedMetric = room?.sensors?.temperature ? "temperature" : Object.keys(room?.sensors || {})[0] || "temperature";
     }
 
-    this._history = [];
-    this._historyEntity = null;
-    const cachedActivity = this._activityHistoryByRoom.get(room?.id);
-    this._activityHistory = cachedActivity?.history || { ac: [], radiator: [], hrv: [], target: [] };
-    this._activityHistoryRoomId = cachedActivity ? room.id : null;
     this._saveUiState();
+    this._refreshSelected();
     this._queueRender();
-    this._maybeLoadHistory(true);
-    this._maybeLoadActivityHistory(true);
   }
 
   _selectMetric(metric) {
     const room = this._currentRoom();
-    if (!room?.sensors?.[metric]) return;
-    if (metric === this._selectedMetric) return;
+    if (!room?.sensors?.[metric] || metric === this._selectedMetric) return;
     this._selectedMetric = metric;
-    this._history = [];
-    this._historyEntity = null;
     this._saveUiState();
+    this._refreshSelected();
     this._queueRender();
-    this._maybeLoadHistory(true);
-  }
-
-  async _maybeLoadHistory(force = false) {
-    if (!this._hass || !this._config || this._historyLoading) return;
-    const entityId = this._selectedSensorEntity();
-    if (!entityId) return;
-
-    const refreshMs = Math.max(30, Number(this._config.graph.refresh_seconds) || 300) * 1000;
-    const stale = Date.now() - this._historyFetchedAt > refreshMs;
-    if (!force && entityId === this._historyEntity && !stale) return;
-
-    this._historyLoading = true;
-    this._historyEntity = entityId;
-    try {
-      const hours = Number(this._config.graph.hours_to_show) || 24;
-      const end = new Date();
-      const start = new Date(end.getTime() - hours * 3600 * 1000);
-      // Do not request significant_changes_only: we want every state change stored
-      // by Recorder. no_attributes keeps the payload small without reducing points.
-      const path = `history/period/${encodeURIComponent(start.toISOString())}?filter_entity_id=${encodeURIComponent(entityId)}&end_time=${encodeURIComponent(end.toISOString())}&no_attributes`;
-      const response = await this._hass.callApi("GET", path);
-      const rows = Array.isArray(response?.[0]) ? response[0] : [];
-      const points = rows
-        .map((row) => ({
-          t: Date.parse(row.last_changed || row.last_updated || start.toISOString()),
-          v: Number(row.state),
-        }))
-        .filter((p) => Number.isFinite(p.t) && Number.isFinite(p.v));
-
-      if (this._historyEntity === entityId) {
-        this._history = points;
-        this._historyFetchedAt = Date.now();
-      }
-    } catch (err) {
-      console.warn("Lokio Climate Card: history request failed", err);
-      if (this._historyEntity === entityId) this._history = [];
-    } finally {
-      this._historyLoading = false;
-      this._queueRender();
-    }
   }
 
   _activityEnabled() {
@@ -381,6 +357,132 @@ class LokioClimateCard extends HTMLElement {
     return String(entityId || "").split(".", 1)[0] || "";
   }
 
+  _numeric(value) {
+    return value == null || value === "" ? NaN : Number(value);
+  }
+
+  _historyKey(entityId, kind) {
+    return entityId ? `${kind}:${entityId}` : null;
+  }
+
+  _entry(entityId, kind) {
+    const key = this._historyKey(entityId, kind);
+    if (!key) return null;
+    let entry = this._historyCache.get(key);
+    if (!entry) {
+      entry = {
+        key, entityId, kind, rows: [], live: [], observed: null,
+        fetchedAt: 0, requestEnd: 0, lastFull: 0, retryAt: 0, pending: null,
+      };
+      this._historyCache.set(key, entry);
+      this._captureLive(entry);
+    }
+    return entry;
+  }
+
+  _rowFromState(row, kind, fallbackTime) {
+    if (!row) return null;
+    const t = Date.parse(kind === "sensor"
+      ? (row.last_changed || row.last_updated || fallbackTime)
+      : (row.last_updated || row.last_changed || fallbackTime));
+    if (!Number.isFinite(t)) return null;
+    if (kind === "sensor") {
+      const v = this._numeric(row.state);
+      return Number.isFinite(v) ? { t, v } : null;
+    }
+    return {
+      t,
+      state: String(row.state || "").trim().toLowerCase(),
+      action: String(row.attributes?.hvac_action || "").trim().toLowerCase(),
+      temperature: this._numeric(row.attributes?.temperature),
+      humidity: this._numeric(row.attributes?.humidity),
+    };
+  }
+
+  _sameRow(a, b, kind) {
+    if (!a || !b) return false;
+    if (kind === "sensor") return a.v === b.v;
+    return a.state === b.state && a.action === b.action &&
+      Object.is(a.temperature, b.temperature) && Object.is(a.humidity, b.humidity);
+  }
+
+  _sortRows(rows, kind) {
+    // Recorder normally returns chronological rows. Sorting here makes the
+    // cache robust to duplicate timestamps and out-of-order historical data.
+    const sorted = rows.slice().sort((a, b) => a.t - b.t);
+    const result = [];
+    for (const row of sorted) {
+      if (result.length && result[result.length - 1].t === row.t) result[result.length - 1] = row;
+      else result.push(row);
+    }
+    return kind === "sensor" ? result : this._compactRows(result, kind);
+  }
+
+  _compactRows(rows, kind) {
+    // Device/target snapshots are step functions. Repeated identical snapshots
+    // add no detail and must not introduce tiny rectangles or SVG path segments.
+    const result = [];
+    for (const row of rows) {
+      if (!this._sameRow(result[result.length - 1], row, kind)) result.push(row);
+    }
+    return result;
+  }
+
+  _trimRows(rows, now = Date.now()) {
+    // Retain one state before the visible window to seed active intervals.
+    const start = now - this._windowMs();
+    let lo = 0, hi = rows.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (rows[mid].t < start) lo = mid + 1;
+      else hi = mid;
+    }
+    let cut = Math.max(0, lo - 1);
+    // For climate data, an initial unknown/idle snapshot may rely on the
+    // preceding mode/action. Preserve that context, not just the last row.
+    if (cut && "state" in rows[cut] && !["on", "off"].includes(rows[cut].state)) {
+      let modeKnown = false, actionKnown = false;
+      for (let i = cut; i >= 0; i--) {
+        const row = rows[i];
+        if (row.state === "off" || row.state === "on") { cut = i; break; }
+        if (row.state && row.state !== "unknown" && row.state !== "unavailable") modeKnown = true;
+        if (row.action && row.action !== "idle" && row.action !== "off") actionKnown = true;
+        cut = i;
+        if (modeKnown && actionKnown) break;
+      }
+    }
+    return cut ? rows.slice(cut) : rows;
+  }
+
+  _mergeRows(oldRows, newRows, kind, now = Date.now()) {
+    if (!newRows.length) return this._trimRows(oldRows, now);
+    // Fast path for chronological live changes, avoiding a sort of the history.
+    if (!oldRows.length || newRows[0].t > oldRows[oldRows.length - 1].t) {
+      const rows = newRows.filter((row, i) => kind === "sensor" ||
+        !this._sameRow(i ? newRows[i - 1] : oldRows[oldRows.length - 1], row, kind));
+      return this._trimRows(rows.length ? oldRows.concat(rows) : oldRows, now);
+    }
+    return this._trimRows(this._sortRows(oldRows.concat(newRows), kind), now);
+  }
+
+  _captureLive(entry) {
+    const raw = this._entity(entry.entityId);
+    if (raw === entry.observed) return;
+    entry.observed = raw;
+    const row = this._rowFromState(raw, entry.kind);
+    // A cached state can precede the window; Recorder supplies the initial seed.
+    if (!row) {
+      entry.lastLive = null;
+      return;
+    }
+    if (row.t < Date.now() - this._windowMs() || row.t > Date.now() + 1000) return;
+    const previous = entry.lastLive;
+    if (this._sameRow(previous, row, entry.kind)) return;
+    entry.lastLive = row;
+    entry.live = this._mergeRows(entry.live, [row], entry.kind);
+    entry.rows = this._mergeRows(entry.rows, [row], entry.kind);
+  }
+
   async _fetchHistoryRows(entityId, start, end, includeAttributes = false) {
     if (!entityId) return [];
     const noAttributes = includeAttributes ? "" : "&no_attributes";
@@ -389,170 +491,159 @@ class LokioClimateCard extends HTMLElement {
     return Array.isArray(response?.[0]) ? response[0] : [];
   }
 
-  async _maybeLoadActivityHistory(force = false) {
-    if (!this._hass || !this._config || !this._activityEnabled()) return;
+  _loadEntry(entry) {
+    if (!entry || !this._hass || entry.pending) return;
+    const now = Date.now();
+    if (now < entry.retryAt || (entry.fetchedAt && now - entry.fetchedAt < this._refreshMs())) return;
 
+    // First request covers the complete window. Subsequent requests fetch only
+    // the recent tail, with a two-minute overlap for Recorder's write delay.
+    // Reconcile the entire window at least hourly when it is being viewed.
+    const full = !entry.requestEnd || now - entry.lastFull >= 3600000 ||
+      entry.requestEnd <= now - this._windowMs();
+    const startMs = full ? now - this._windowMs() : Math.max(now - this._windowMs(), entry.requestEnd - 120000);
+    const start = new Date(startMs);
+    const end = new Date(now);
+    const kind = entry.kind;
+    const includeAttributes = kind === "state" && this._entityDomain(entry.entityId) !== "switch";
+    const request = this._fetchHistoryRows(entry.entityId, start, end, includeAttributes);
+    entry.pending = request;
+    request.then((rawRows) => {
+      if (this._historyCache.get(entry.key) !== entry) return;
+      let rows = this._sortRows(rawRows.map((row) => this._rowFromState(row, kind, start.toISOString())).filter(Boolean), kind);
+      if (!full && rows.length) {
+        // HA returns an initial state at the query boundary. If the cache
+        // already knows the same state, do not add a synthetic sensor sample.
+        const first = rows[0];
+        let lo = 0, hi = entry.rows.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (entry.rows[mid].t <= startMs) lo = mid + 1;
+          else hi = mid;
+        }
+        if (first.t <= startMs + 1 && this._sameRow(entry.rows[lo - 1], first, kind)) rows = rows.slice(1);
+      }
+      // Preserve last good history on an empty incremental reply and preserve
+      // live updates that arrived while an in-flight Recorder request ran.
+      const base = full && rows.length ? rows : this._mergeRows(entry.rows, rows, kind, now);
+      entry.live = this._trimRows(entry.live);
+      entry.rows = this._mergeRows(base, entry.live, kind);
+      entry.fetchedAt = Date.now();
+      entry.requestEnd = now;
+      if (full) entry.lastFull = now;
+      entry.retryAt = 0;
+    }).catch((err) => {
+      if (this._historyCache.get(entry.key) !== entry) return;
+      console.warn("Lokio Climate Card: history request failed", entry.entityId, err);
+      // A failure is not an OFF state; retain cached data and back off.
+      entry.retryAt = Date.now() + Math.min(this._refreshMs(), 30000);
+    }).finally(() => {
+      if (this._historyCache.get(entry.key) !== entry) return;
+      entry.pending = null;
+      this._syncHistory();
+    });
+  }
+
+  _activityEntries(room) {
+    if (!room || !this._activityEnabled()) return {};
+    const cfg = this._config.graph.activity;
+    return {
+      ac: cfg.ac?.enabled !== false ? this._entry(room.ac, "state") : null,
+      radiator: cfg.radiator?.enabled !== false ? this._entry(room.radiator, "state") : null,
+      hrv: cfg.hrv?.enabled !== false ? this._entry(room.hrv, "state") : null,
+      target: cfg.target_temperature?.enabled !== false ? this._entry(room.climate, "state") : null,
+    };
+  }
+
+  _refreshSelected() {
+    if (!this._hass || !this._config || !this.isConnected) return;
+    const sensor = this._entry(this._selectedSensorEntity(), "sensor");
+    const devices = this._activityEntries(this._currentRoom());
+    // The same climate can supply HRV activity and target attributes; the
+    // cache and in-flight request are shared across roles and across rooms.
+    for (const entry of new Set([sensor, ...Object.values(devices)])) this._loadEntry(entry);
+    this._syncHistory();
+  }
+
+  _activityProjection(entry) {
+    if (!entry) return this._emptyRows;
+    if (entry.activitySource === entry.rows) return entry.activityRows;
+    const domain = this._entityDomain(entry.entityId);
+    let lastAction = "", lastMode = "";
+    const result = [];
+    for (const row of entry.rows) {
+      let state = row.state, action = row.action;
+      if (domain === "climate") {
+        if (state === "off") {
+          lastMode = "off";
+          lastAction = "off";
+        } else {
+          if (state && state !== "unknown" && state !== "unavailable") lastMode = state;
+          else if (lastMode) state = lastMode;
+          if (action && action !== "idle" && action !== "off") lastAction = action;
+          else action = lastAction;
+        }
+      }
+      const last = result[result.length - 1];
+      if (!last || last.state !== state || last.action !== action) {
+        result.push({ t: row.t, state, action, domain });
+      }
+    }
+    entry.activitySource = entry.rows;
+    if (!entry.activityRows || result.length !== entry.activityRows.length ||
+        result.some((row, i) => row.t !== entry.activityRows[i].t || row.state !== entry.activityRows[i].state || row.action !== entry.activityRows[i].action)) {
+      entry.activityRows = result;
+    }
+    return entry.activityRows;
+  }
+
+  _targetProjection(entry) {
+    if (!entry) return this._emptyRows;
+    if (entry.targetSource === entry.rows) return entry.targetRows;
+    const result = [];
+    for (const row of entry.rows) {
+      const last = result[result.length - 1];
+      if (!last || !Object.is(last.temperature, row.temperature) || !Object.is(last.humidity, row.humidity)) {
+        result.push({ t: row.t, temperature: row.temperature, humidity: row.humidity });
+      }
+    }
+    entry.targetSource = entry.rows;
+    if (!entry.targetRows || result.length !== entry.targetRows.length ||
+        result.some((row, i) => row.t !== entry.targetRows[i].t || !Object.is(row.temperature, entry.targetRows[i].temperature) || !Object.is(row.humidity, entry.targetRows[i].humidity))) {
+      entry.targetRows = result;
+    }
+    return entry.targetRows;
+  }
+
+  _syncHistory() {
+    if (!this._config) return;
     const room = this._currentRoom();
-    if (!room) return;
-
-    const requestedRoomId = room.id;
-    const activity = this._config.graph.activity || {};
-    const wantAc = activity.ac?.enabled !== false && Boolean(room.ac);
-    const wantRadiator = activity.radiator?.enabled !== false && Boolean(room.radiator);
-    const wantHrv = activity.hrv?.enabled !== false && Boolean(room.hrv);
-    const wantTarget = activity.target_temperature?.enabled !== false && Boolean(room.climate);
-
-    if (!wantAc && !wantRadiator && !wantHrv && !wantTarget) {
-      const history = { ac: [], radiator: [], hrv: [], target: [] };
-      this._activityHistoryByRoom.set(requestedRoomId, { history, fetchedAt: Date.now() });
-      if (this._currentRoom()?.id === requestedRoomId) {
-        this._activityHistory = history;
-        this._activityHistoryRoomId = requestedRoomId;
+    const sensor = this._entry(this._selectedSensorEntity(), "sensor");
+    const rows = sensor?.rows || this._emptyRows;
+    const loading = Boolean(sensor?.pending);
+    let dirty = this._history !== rows || this._historyLoading !== loading;
+    this._history = rows;
+    this._historyLoading = loading;
+    if (room && this._activityEnabled()) {
+      const entries = this._activityEntries(room);
+      const sources = [entries.ac?.rows, entries.radiator?.rows, entries.hrv?.rows, entries.target?.rows];
+      let cached = this._activityHistoryByRoom.get(room.id);
+      if (!cached || sources.some((source, i) => source !== cached.sources[i])) {
+        const projected = {
+          ac: this._activityProjection(entries.ac),
+          radiator: this._activityProjection(entries.radiator),
+          hrv: this._activityProjection(entries.hrv),
+          target: this._targetProjection(entries.target),
+        };
+        const unchanged = cached && Object.keys(projected).every((key) => projected[key] === cached.history[key]);
+        cached = { sources, history: unchanged ? cached.history : projected };
+        this._activityHistoryByRoom.set(room.id, cached);
       }
-      return;
+      dirty ||= this._activityHistory !== cached.history || this._activityHistoryRoomId !== room.id;
+      this._activityHistory = cached.history;
+      this._activityHistoryRoomId = room.id;
     }
-
-    const refreshMs = Math.max(30, Number(this._config.graph.refresh_seconds) || 300) * 1000;
-    const cached = this._activityHistoryByRoom.get(requestedRoomId);
-    const stale = !cached || Date.now() - cached.fetchedAt > refreshMs;
-
-    if (!force && cached && !stale) {
-      if (this._currentRoom()?.id === requestedRoomId) {
-        this._activityHistory = cached.history;
-        this._activityHistoryRoomId = requestedRoomId;
-      }
-      return;
-    }
-
-    // Do not let a request for one room block another room. Each room gets an
-    // independent in-flight flag and cache entry.
-    if (this._activityLoadingRooms.has(requestedRoomId)) return;
-    this._activityLoadingRooms.add(requestedRoomId);
-
-    try {
-      const hours = Math.max(1, Number(this._config.graph.hours_to_show) || 24);
-      const end = new Date();
-      const start = new Date(end.getTime() - hours * 3600 * 1000);
-
-      const acDomain = this._entityDomain(room.ac);
-      const radiatorDomain = this._entityDomain(room.radiator);
-      const hrvDomain = this._entityDomain(room.hrv);
-      const [acResult, radiatorResult, hrvResult, targetResult] = await Promise.allSettled([
-        wantAc ? this._fetchHistoryRows(room.ac, start, end, acDomain === "climate") : Promise.resolve([]),
-        wantRadiator ? this._fetchHistoryRows(room.radiator, start, end, radiatorDomain === "climate") : Promise.resolve([]),
-        wantHrv ? this._fetchHistoryRows(room.hrv, start, end, hrvDomain === "climate") : Promise.resolve([]),
-        wantTarget ? this._fetchHistoryRows(room.climate, start, end, true) : Promise.resolve([]),
-      ]);
-
-      const acRows = acResult.status === "fulfilled" ? acResult.value : [];
-      const radiatorRows = radiatorResult.status === "fulfilled" ? radiatorResult.value : [];
-      const hrvRows = hrvResult.status === "fulfilled" ? hrvResult.value : [];
-      const targetRows = targetResult.status === "fulfilled" ? targetResult.value : [];
-
-      const mapRows = (rows, domain) => {
-        // Climate activity is based primarily on the climate entity STATE
-        // (`hvac_mode` in Home Assistant), not on `attributes.hvac_action`.
-        // `hvac_action` is a short-lived operational detail and can legitimately
-        // become `idle` while the climate remains in `heat`, `cool`, `auto`, etc.
-        // Using it as the on/off signal creates artificial gaps in long-running
-        // activity bands. We only use hvac_action to choose a color for composite
-        // modes such as `auto` / `heat_cool`.
-        let lastAction = "";
-        let lastMode = "";
-
-        return rows
-          .map((row) => {
-            const rawState = String(row.state || "").trim().toLowerCase();
-            const rawAction = String(row.attributes?.hvac_action || "").trim().toLowerCase();
-            const isInactiveAction = rawAction === "idle" || rawAction === "off";
-
-            let state = rawState;
-            let action = rawAction;
-
-            if (domain === "climate") {
-              // Explicit OFF always wins and terminates the previous interval.
-              if (rawState === "off") {
-                lastMode = "off";
-                lastAction = "off";
-              } else {
-                // Recorder can contain transient unknown/unavailable rows. Keep
-                // the previous mode through those rows so a temporary HA update
-                // does not create a false gap in the activity band.
-                if (rawState && rawState !== "unknown" && rawState !== "unavailable") {
-                  lastMode = rawState;
-                  state = rawState;
-                } else if (lastMode && lastMode !== "off") {
-                  state = lastMode;
-                }
-
-                // Remember only real actions. `idle` is deliberately NOT an
-                // activity stop signal for a climate entity.
-                if (rawAction && !isInactiveAction) {
-                  lastAction = rawAction;
-                }
-                action = !isInactiveAction && rawAction ? rawAction : lastAction;
-              }
-            }
-
-            return {
-              t: Date.parse(row.last_updated || row.last_changed || start.toISOString()),
-              state,
-              action,
-              domain,
-            };
-          })
-          .filter((row) => Number.isFinite(row.t));
-      };
-
-      const ac = mapRows(acRows, acDomain);
-      const radiator = mapRows(radiatorRows, radiatorDomain);
-      const hrv = mapRows(hrvRows, hrvDomain);
-      // Keep both supported climate setpoints in the same history stream.
-      // The renderer chooses the one that matches the currently selected graph:
-      // temperature -> attributes.temperature, humidity -> attributes.humidity.
-      const target = targetRows.map((row) => ({
-        t: Date.parse(row.last_updated || row.last_changed || start.toISOString()),
-        temperature: Number(row.attributes?.temperature),
-        humidity: Number(row.attributes?.humidity),
-      })).filter((row) => Number.isFinite(row.t));
-
-      const climateAttrs = this._hass?.states?.[room.climate]?.attributes || {};
-      const currentTemperatureTarget = Number(climateAttrs.temperature);
-      const currentHumidityTarget = Number(climateAttrs.humidity);
-      if (wantTarget && (Number.isFinite(currentTemperatureTarget) || Number.isFinite(currentHumidityTarget))) {
-        target.push({
-          t: end.getTime(),
-          temperature: currentTemperatureTarget,
-          humidity: currentHumidityTarget,
-        });
-      }
-
-      const history = { ac, radiator, hrv, target };
-      this._activityHistoryByRoom.set(requestedRoomId, { history, fetchedAt: Date.now() });
-
-      if (this._currentRoom()?.id === requestedRoomId) {
-        this._activityHistory = history;
-        this._activityHistoryRoomId = requestedRoomId;
-      }
-    } catch (err) {
-      console.warn(`Lokio Climate Card: activity history request failed for room ${requestedRoomId}`, err);
-      const history = { ac: [], radiator: [], hrv: [], target: [] };
-      this._activityHistoryByRoom.set(requestedRoomId, { history, fetchedAt: Date.now() });
-      if (this._currentRoom()?.id === requestedRoomId) {
-        this._activityHistory = history;
-        this._activityHistoryRoomId = requestedRoomId;
-      }
-    } finally {
-      this._activityLoadingRooms.delete(requestedRoomId);
-      this._queueRender();
-
-      // If the user switched rooms while this request was running, make sure
-      // the newly selected room starts its own request immediately.
-      const currentRoomId = this._currentRoom()?.id;
-      if (currentRoomId && currentRoomId !== requestedRoomId) {
-        this._maybeLoadActivityHistory(false);
-      }
-    }
+    if (dirty) this._queueRender();
   }
 
   _activityRects(minT, maxT, w, h) {
@@ -567,9 +658,7 @@ class LokioClimateCard extends HTMLElement {
 
     const addIntervals = (rows, getStyle) => {
       if (!Array.isArray(rows) || rows.length === 0) return;
-      const sorted = [...rows]
-        .filter((row) => Number.isFinite(row?.t))
-        .sort((a, b) => a.t - b.t);
+      const sorted = rows; // Ordered and compacted once in the history cache.
 
       // History rows are state snapshots: a state remains valid until the next
       // snapshot. Drawing one SVG rect per recorder row creates thousands of
@@ -672,7 +761,7 @@ class LokioClimateCard extends HTMLElement {
         if (row.domain === "switch") {
           return row.state === "on" ? { color: cfg.hrv.on_color || cfg.hrv.fan_color || "#66bb6a", opacity } : null;
         }
-        if (row.state === "off") return null;
+        if (["off", "", "unknown", "unavailable"].includes(row.state)) return null;
         if (["fan_only", "auto", "heat_cool"].includes(row.state)) {
           return { color: cfg.hrv.fan_color || cfg.hrv.on_color || "#66bb6a", opacity };
         }
@@ -706,7 +795,7 @@ class LokioClimateCard extends HTMLElement {
     if (!targetKey) return "";
 
     const climateAttrs = this._hass?.states?.[room.climate]?.attributes || {};
-    const currentTarget = Number(climateAttrs[targetKey]);
+    const currentTarget = this._numeric(climateAttrs[targetKey]);
     const hasCurrentTarget = Number.isFinite(currentTarget);
 
     // For humidity, the presence of a finite `humidity` attribute is what tells
@@ -722,9 +811,8 @@ class LokioClimateCard extends HTMLElement {
           : []);
 
     const rows = sourceRows
-      .map((row) => ({ t: row.t, v: Number(row?.[targetKey]) }))
-      .filter((row) => Number.isFinite(row.t) && Number.isFinite(row.v))
-      .sort((a, b) => a.t - b.t);
+      .map((row) => ({ t: row.t, v: this._numeric(row?.[targetKey]) }))
+      .filter((row) => Number.isFinite(row.v));
 
     if (!rows.length && !hasCurrentTarget) return "";
 
@@ -744,13 +832,14 @@ class LokioClimateCard extends HTMLElement {
         continue;
       }
       if (row.t > maxT) break;
+      if (row.v === value) continue;
       segments.push({ t: row.t, v: value });
       value = row.v;
       segments.push({ t: row.t, v: value });
     }
 
-    if (hasCurrentTarget) value = currentTarget;
     segments.push({ t: maxT, v: value });
+    if (hasCurrentTarget && currentTarget !== value) segments.push({ t: maxT, v: currentTarget });
 
     const d = segments
       .map((p, i) => `${i === 0 ? "M" : "L"}${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`)
@@ -768,7 +857,7 @@ class LokioClimateCard extends HTMLElement {
     this._renderQueued = true;
     requestAnimationFrame(() => {
       this._renderQueued = false;
-      this._render();
+      if (this.isConnected) this._render();
     });
   }
 
@@ -787,7 +876,7 @@ class LokioClimateCard extends HTMLElement {
 
   _formatSensor(metric, sensorConfig) {
     const st = this._entity(sensorConfig?.entity);
-    const value = Number(st?.state);
+    const value = this._numeric(st?.state);
     if (!Number.isFinite(value)) return "—";
     const meta = SENSOR_META[metric] || {};
     const digits = Number.isInteger(sensorConfig?.precision) ? sensorConfig.precision : (meta.digits ?? 1);
@@ -945,7 +1034,7 @@ class LokioClimateCard extends HTMLElement {
   async _changeTarget(delta) {
     const room = this._currentRoom();
     const climate = this._entity(room?.climate);
-    const current = Number(climate?.attributes?.temperature);
+    const current = this._numeric(climate?.attributes?.temperature);
     const base = Number.isFinite(current) ? current : 20;
     const temperature = Math.round((base + delta) * 10) / 10;
     try {
@@ -1019,15 +1108,22 @@ class LokioClimateCard extends HTMLElement {
     return sampled;
   }
 
+  _cachedGraphPoints(points) {
+    const key = [points, this._selectedMetric, Math.floor(Date.now() / 60000)];
+    const cached = this._preparedCache;
+    if (cached && key.every((part, i) => part === cached.key[i])) return cached.points;
+    const result = this._prepareGraphPoints(points);
+    this._preparedCache = { key, points: result };
+    return result;
+  }
+
   _prepareGraphPoints(points) {
-    if (!Array.isArray(points) || points.length < 2) return [];
+    if (!Array.isArray(points) || !points.length) return [];
 
     // History can contain duplicate timestamps and isolated bad values after
     // restarts. mini-graph-card effectively hides much of that through its
     // aggregation/smoothing, so do the same here before drawing.
-    const sorted = points
-      .filter((p) => Number.isFinite(p?.t) && Number.isFinite(p?.v))
-      .sort((a, b) => a.t - b.t);
+    const sorted = points; // Sorted, numeric cache rows.
 
     const deduped = [];
     for (const p of sorted) {
@@ -1101,11 +1197,7 @@ class LokioClimateCard extends HTMLElement {
   }
 
   _graphSvg(accent) {
-    const points = this._prepareGraphPoints(this._history);
-    if (!points || points.length < 2) {
-      return `<div class="graph-empty">${this._historyLoading ? "Загрузка истории…" : "Нет данных графика"}</div>`;
-    }
-
+    let points = this._cachedGraphPoints(this._history);
     const w = 640;
     const h = 124;
     const padX = 0;
@@ -1114,17 +1206,44 @@ class LokioClimateCard extends HTMLElement {
     const configuredEndT = Date.now();
     const configuredStartT = configuredEndT - hours * 3600000;
 
+    // Recorder stores state changes, not periodic duplicates. A sensor that
+    // has remained unchanged for the full period can have a single boundary
+    // row, or no rows at all. The current HA state and its last_changed time
+    // establish the interval during which the value has remained constant.
+    // Extend only that verified interval; do not make up earlier values or
+    // replace a real varying history. These are display endpoints only.
+    const liveSensor = this._entity(this._selectedSensorEntity());
+    const liveValue = this._numeric(liveSensor?.state);
+    const liveSince = Date.parse(liveSensor?.last_changed);
+    let constantInterval = false;
+    const agreesWithHistory = !points.length || points[points.length - 1].v === liveValue;
+    if (Number.isFinite(liveValue) && Number.isFinite(liveSince) &&
+        liveSince < configuredEndT && agreesWithHistory &&
+        (points.length < 2 ||
+          (liveSince <= configuredStartT && points.every((point) => point.v === liveValue))) &&
+        (!this._historyLoading || points.length || liveSince <= configuredStartT)) {
+      points = [
+        { t: Math.max(configuredStartT, liveSince), v: liveValue },
+        { t: configuredEndT, v: liveValue },
+      ];
+      constantInterval = true;
+    }
+
+    if (!points || points.length < 2) {
+      return `<div class="graph-empty">${this._historyLoading ? "Загрузка истории…" : "Нет данных графика"}</div>`;
+    }
+
     // Use the configured time window when enough history is available. If HA
     // only returns a short recent fragment (for example just after startup),
     // stretch that available fragment across the graph instead of collapsing
     // it into a nearly vertical line at the right edge.
     const visiblePoints = points.filter((p) => p.t >= configuredStartT && p.t <= configuredEndT);
     const domainPoints = visiblePoints.length >= 2 ? visiblePoints : points;
-    const dataMinT = Math.min(...domainPoints.map((p) => p.t));
-    const dataMaxT = Math.max(...domainPoints.map((p) => p.t));
+    const dataMinT = domainPoints[0].t;
+    const dataMaxT = domainPoints[domainPoints.length - 1].t;
     const dataSpan = Math.max(1, dataMaxT - dataMinT);
     const configuredSpan = hours * 3600000;
-    const useDataDomain = dataSpan < configuredSpan * 0.35;
+    const useDataDomain = !constantInterval && dataSpan < configuredSpan * 0.35;
     const minT = useDataDomain ? dataMinT : configuredStartT;
     const maxT = useDataDomain ? dataMaxT : configuredEndT;
 
@@ -1136,8 +1255,10 @@ class LokioClimateCard extends HTMLElement {
       .map((p) => p.v)
       .filter(Number.isFinite)
       .sort((a, b) => a - b);
-    const rawMinV = Math.min(...points.map((p) => p.v));
-    const rawMaxV = Math.max(...points.map((p) => p.v));
+    const minPoint = points.reduce((a, b) => b.v < a.v ? b : a, points[0]);
+    const maxPoint = points.reduce((a, b) => b.v > a.v ? b : a, points[0]);
+    const rawMinV = minPoint.v;
+    const rawMaxV = maxPoint.v;
     const percentile = (values, q) => {
       if (!values.length) return NaN;
       if (values.length === 1) return values[0];
@@ -1163,20 +1284,29 @@ class LokioClimateCard extends HTMLElement {
       : (this._selectedMetric === "humidity" ? "humidity" : null);
     const cachedTargetRows = this._activityHistoryByRoom.get(currentRoom?.id)?.history?.target || [];
     const liveTarget = targetKey
-      ? Number(this._hass?.states?.[currentRoom?.climate]?.attributes?.[targetKey])
+      ? this._numeric(this._hass?.states?.[currentRoom?.climate]?.attributes?.[targetKey])
       : NaN;
-    const targetValues = this._activityEnabled() && targetCfg.enabled !== false && targetKey
-      ? cachedTargetRows
-          .filter((p) => p.t >= minT && p.t <= maxT && Number.isFinite(Number(p?.[targetKey])))
-          .map((p) => Number(p[targetKey]))
-      : [];
-    // Humidity target is included only when the climate entity currently exposes
-    // attributes.humidity; temperature keeps the existing historical fallback.
-    const canUseTarget = targetKey === "temperature" || Number.isFinite(liveTarget);
-    if (canUseTarget && Number.isFinite(liveTarget)) targetValues.push(liveTarget);
-    if (canUseTarget && targetValues.length) {
-      minV = Math.min(minV, ...targetValues);
-      maxV = Math.max(maxV, ...targetValues);
+    // Only the actually displayed target may influence automatic Y scaling.
+    const canUseTarget = this._activityEnabled() && targetCfg.enabled !== false && targetKey &&
+      (targetKey === "temperature" || Number.isFinite(liveTarget));
+    if (canUseTarget) {
+      let previous = NaN;
+      for (const point of cachedTargetRows) {
+        const value = this._numeric(point[targetKey]);
+        if (!Number.isFinite(value)) continue;
+        if (point.t <= minT) { previous = value; continue; }
+        if (point.t > maxT) break;
+        minV = Math.min(minV, value);
+        maxV = Math.max(maxV, value);
+      }
+      if (Number.isFinite(previous)) {
+        minV = Math.min(minV, previous);
+        maxV = Math.max(maxV, previous);
+      }
+      if (Number.isFinite(liveTarget)) {
+        minV = Math.min(minV, liveTarget);
+        maxV = Math.max(maxV, liveTarget);
+      }
     }
 
     const verticalAxis = this._config.graph.vertical_axis || {};
@@ -1221,8 +1351,6 @@ class LokioClimateCard extends HTMLElement {
       return `${trimmed}${unit ? ` ${unit}` : ""}`;
     };
     const formatTime = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-    const minPoint = points.reduce((a, b) => b.v < a.v ? b : a, points[0]);
-    const maxPoint = points.reduce((a, b) => b.v > a.v ? b : a, points[0]);
     const color = accent || "var(--climate-accent)";
     const showExtrema = this._config.graph.show_extrema !== false;
     const activityEnabled = this._activityEnabled();
@@ -1298,10 +1426,108 @@ class LokioClimateCard extends HTMLElement {
       ${timeLabels ? `<div class="graph-time-axis${showVerticalAxis ? " has-y-axis" : ""}" style="--time-label-count:${timeLabelCount}">${timeLabels}</div>` : ""}`;
   }
 
+  _visibleSignature() {
+    const room = this._currentRoom();
+    if (!room || !this._hass) return "";
+    const climate = this._entity(room.climate);
+    const attrs = climate?.attributes || {};
+    const values = [room.id, this._selectedMetric, climate?.state, attrs.hvac_action,
+      attrs.preset_mode, attrs.temperature,
+      room.target_temperature_visible !== false ? this._entity(room.sensors?.temperature?.entity)?.state : null,
+      this._selectedMetric === "humidity" && this._activityEnabled() ? attrs.humidity : null];
+    for (const [metric, sensor] of Object.entries(room.sensors || {})) {
+      values.push(this._formatSensor(metric, sensor));
+      if (metric === this._selectedMetric) {
+        const entity = this._entity(sensor.entity);
+        values.push(entity?.attributes?.unit_of_measurement, entity?.state, entity?.last_changed);
+      }
+    }
+    for (const kind of ["ac", "radiator", "hrv"]) {
+      if (room[kind]) values.push(this._entity(room[kind])?.state);
+    }
+    for (const r of this._config.rooms) {
+      const temp = this._numeric(this._entity(r.sensors?.temperature?.entity)?.state);
+      values.push(this._entity(r.climate)?.state, Number.isFinite(temp) ? temp.toFixed(1) : null);
+    }
+    return JSON.stringify(values);
+  }
+
+  _graphMarkup(color) {
+    const room = this._currentRoom();
+    const sensor = room?.sensors?.[this._selectedMetric];
+    const attrs = this._entity(room?.climate)?.attributes || {};
+    const targetKey = ["temperature", "humidity"].includes(this._selectedMetric) ? this._selectedMetric : null;
+    const target = this._activityEnabled() && this._config.graph.activity.target_temperature.enabled !== false && targetKey
+      ? attrs[targetKey] : null;
+    const sensorState = this._entity(sensor?.entity);
+    const key = [room, this._selectedMetric, color, this._history,
+      this._activityEnabled() ? this._activityHistory : null, target,
+      sensor?.unit ?? sensorState?.attributes?.unit_of_measurement,
+      sensorState?.state, sensorState?.last_changed,
+      this._history.length < 2 && this._historyLoading, Math.floor(Date.now() / 60000)];
+    const cached = this._graphCache;
+    if (cached && key.every((part, i) => Object.is(part, cached.key[i]))) return cached.html;
+    const html = this._graphSvg(color);
+    this._graphCache = { key, html };
+    return html;
+  }
+
+  _setText(el, value) {
+    if (el && el.textContent.trim() !== value) el.textContent = value;
+  }
+
+  _setAttr(el, name, value) {
+    if (el && el.getAttribute(name) !== value) el.setAttribute(name, value);
+  }
+
+  _patchView(room, mode, action, preset, target, difference, accent, graphColor) {
+    // Keep controls and icons mounted. In particular a sensor must not be
+    // removed from the DOM between pointerdown and pointerup/long press.
+    const root = this.shadowRoot;
+    this._setAttr(root.querySelector(".root-card"), "style", `--climate-accent:${accent}`);
+    this._setAttr(root.querySelector(".climate-icon-wrap ha-icon"), "icon", this._modeIcon(mode));
+    this._setText(root.querySelector(".status"), `${MODE_LABELS[mode] || mode || "—"} • ${ACTION_LABELS[action] || action || "—"}`);
+    this._setText(root.querySelector(".preset"), PRESET_LABELS[preset] || preset || "—");
+    root.querySelectorAll(".sensor").forEach((el) => {
+      const metric = el.dataset.metric;
+      el.classList.toggle("active", metric === this._selectedMetric);
+      this._setText(el.querySelector("span"), this._formatSensor(metric, room.sensors[metric]));
+    });
+    root.querySelectorAll("[data-device-kind]").forEach((el) => {
+      const kind = el.dataset.deviceKind;
+      const icon = el.querySelector("ha-icon");
+      this._setAttr(icon, "icon", this._deviceIcon(room, kind));
+      this._setAttr(icon, "style", `color:${this._deviceColor(room, kind)}`);
+    });
+    if (room.target_temperature_visible !== false) {
+      this._setText(root.querySelector(".target-value"), Number.isFinite(target) ? `${target.toFixed(1)}°C` : "—");
+      const el = root.querySelector(".difference");
+      this._setAttr(el, "class", `difference ${Number.isFinite(difference) && difference > 0 ? "positive" : Number.isFinite(difference) && difference < 0 ? "negative" : "neutral"}`);
+      this._setText(el, Number.isFinite(difference) ? `${difference > 0 ? "+" : ""}${difference.toFixed(1)}°C` : "—");
+    }
+    root.querySelectorAll("[data-room]").forEach((el) => {
+      const r = this._config.rooms.find((candidate) => candidate.id === el.dataset.room);
+      if (!r) return;
+      const state = this._entity(r.climate)?.state || "off";
+      const temp = this._numeric(this._entity(r.sensors?.temperature?.entity)?.state);
+      el.classList.toggle("selected", room.id === r.id);
+      const icon = el.querySelector("ha-icon");
+      this._setAttr(icon, "icon", this._modeIcon(state));
+      this._setAttr(icon, "style", `color:${this._modeColor(state)}`);
+      this._setText(el.querySelector(".room-temp"), Number.isFinite(temp) ? `${temp.toFixed(1)}°` : "—");
+    });
+    const markup = this._graphMarkup(graphColor);
+    if (markup !== this._renderedGraph) {
+      root.querySelector(".graph").innerHTML = markup;
+      this._renderedGraph = markup;
+    }
+  }
+
   _render() {
     if (!this.shadowRoot || !this._config) return;
     if (!this._hass) {
       this.shadowRoot.innerHTML = `<ha-card><div style="padding:16px">Lokio Climate Card: ожидание Home Assistant…</div></ha-card>`;
+      this._renderRoom = null;
       return;
     }
 
@@ -1312,13 +1538,25 @@ class LokioClimateCard extends HTMLElement {
     const action = climate?.attributes?.hvac_action || "off";
     const preset = climate?.attributes?.preset_mode || "none";
     const targetVisible = room.target_temperature_visible !== false;
-    const target = Number(climate?.attributes?.temperature);
-    const currentTemp = Number(this._entity(room.sensors?.temperature?.entity)?.state);
+    const target = this._numeric(climate?.attributes?.temperature);
+    const currentTemp = this._numeric(this._entity(room.sensors?.temperature?.entity)?.state);
     const difference = Number.isFinite(target) && Number.isFinite(currentTemp) ? target - currentTemp : NaN;
     const accent = this._modeColor(mode);
     const selectedSensor = room.sensors?.[this._selectedMetric];
     const selectedSensorMeta = SENSOR_META[this._selectedMetric] || {};
     const graphColor = selectedSensor?.color || selectedSensorMeta.color || accent;
+    this._uiSignature = this._visibleSignature();
+
+    if (this._renderRoom === room && this.shadowRoot.querySelector(".root-card")) {
+      this._patchView(room, mode, action, preset, target, difference, accent, graphColor);
+      return;
+    }
+    // A different room/configuration can change the structure of the card.
+    clearTimeout(this._holdTimer);
+    this._holdTimer = null;
+    this._holdTriggered = false;
+    this._renderRoom = room;
+    this._renderedGraph = this._graphMarkup(graphColor);
 
     const sensorsHtml = Object.entries(room.sensors || {}).map(([metric, sensor]) => {
       if (!sensor?.entity) return "";
@@ -1338,13 +1576,13 @@ class LokioClimateCard extends HTMLElement {
       { kind: "radiator", entity: room.radiator, title: "Радиатор" },
       { kind: "hrv", entity: room.hrv, title: "Вентиляция / HRV" },
     ].filter((item) => Boolean(item.entity));
-    const devices = deviceDefs.map((item, index) => `${index ? '<span class="device-separator"></span>' : ''}<button class="device" data-device-entity="${this._escape(item.entity)}" title="${this._escape(item.title)}"><ha-icon icon="${this._escape(this._deviceIcon(room, item.kind))}" style="color:${this._deviceColor(room, item.kind)}"></ha-icon></button>`).join("");
+    const devices = deviceDefs.map((item, index) => `${index ? '<span class="device-separator"></span>' : ''}<button class="device" data-device-kind="${item.kind}" data-device-entity="${this._escape(item.entity)}" title="${this._escape(item.title)}"><ha-icon icon="${this._escape(this._deviceIcon(room, item.kind))}" style="color:${this._deviceColor(room, item.kind)}"></ha-icon></button>`).join("");
 
     const roomButtons = this._config.rooms.length > 1 ? `
       <div class="room-grid" style="--room-columns:${Math.max(1, Math.min(8, Math.round(Number(this._config.room_columns) || 4)))}">
         ${this._config.rooms.map((r) => {
           const st = this._entity(r.climate);
-          const temp = Number(this._entity(r.sensors?.temperature?.entity)?.state);
+          const temp = this._numeric(this._entity(r.sensors?.temperature?.entity)?.state);
           return `<button class="room-button ${r.id === room.id ? "selected" : ""}" data-room="${this._escape(r.id)}">
             <span class="room-name">${this._escape(r.name)}</span>
             <ha-icon icon="${this._escape(this._modeIcon(st?.state || "off"))}" style="color:${this._modeColor(st?.state || "off")}"></ha-icon>
@@ -1368,7 +1606,7 @@ class LokioClimateCard extends HTMLElement {
 
           <div class="devices device-count-${deviceDefs.length}">${devices}</div>
           <div class="sensors">${sensorsHtml}</div>
-          <div class="graph">${this._graphSvg(graphColor)}</div>
+          <div class="graph">${this._renderedGraph}</div>
 
           ${targetVisible ? `
             <div class="target">
@@ -1411,13 +1649,11 @@ class LokioClimateCard extends HTMLElement {
       () => this._fireMoreInfo(room.reason)
     );
 
-    this._maybeLoadHistory(false);
-    this._maybeLoadActivityHistory(false);
   }
 
   _styles() {
     return `
-      :host { display:block; }
+      :host { display:block; isolation:isolate; }
       * { box-sizing:border-box; }
       button { font:inherit; color:inherit; -webkit-tap-highlight-color:transparent; }
       .root-card {
@@ -1464,8 +1700,8 @@ class LokioClimateCard extends HTMLElement {
       .devices.device-count-3 .device { width:21px; }
       .device ha-icon { width:21px; height:21px; display:block; margin:0; --mdc-icon-size:21px; }
       .device-separator { width:1px; height:18px; background:var(--lokio-climate-control-border, var(--divider-color)); opacity:.8; }
-      .sensors { grid-area:sensors; position:relative; z-index:10; transform:translateY(-5px); display:flex; align-items:center; gap:12px; min-width:0; overflow:visible; }
-      .sensor { position:relative; z-index:11; height:25px; padding:0; border:0; background:transparent; display:grid; grid-template-columns:20px auto; column-gap:5px; align-items:center; cursor:pointer; white-space:nowrap; touch-action:manipulation; user-select:none; -webkit-user-select:none; }
+      .sensors { grid-area:sensors; position:relative; z-index:2; transform:translateY(-5px); display:flex; align-items:center; gap:12px; min-width:0; overflow:visible; }
+      .sensor { position:relative; height:25px; padding:0; border:0; background:transparent; display:grid; grid-template-columns:20px auto; column-gap:5px; align-items:center; cursor:pointer; white-space:nowrap; touch-action:manipulation; user-select:none; -webkit-user-select:none; }
       .sensor ha-icon { width:18px; height:18px; color:var(--lokio-climate-icon-color, var(--secondary-text-color)); display:block; margin:0; --mdc-icon-size:18px; transform:translateY(-2px); pointer-events:none; }
       .sensor:active { background:color-mix(in srgb, var(--primary-text-color) 5%, transparent); }
       .sensor.active ha-icon { color:var(--sensor-color); }
