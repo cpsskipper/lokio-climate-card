@@ -1,11 +1,11 @@
 /*
  * Lokio Climate Card
  * Standalone Lovelace climate dashboard card for Home Assistant.
- * v0.4.7-beta.4
+ * v0.4.7-beta.5
  */
 
 const CARD_TAG = "lokio-climate-card";
-const VERSION = "0.4.7-beta.4";
+const VERSION = "0.4.7-beta.5";
 
 const MODE_LABELS = {
   cool: "Охлаждение",
@@ -1591,7 +1591,7 @@ class LokioClimateCard extends HTMLElement {
       ctx.fill(areaPath);
       ctx.restore();
     }
-    // Fade only the ordinary fill, matching the original SVG masks.
+    // Fade only the ordinary fill; Canvas uses a narrower horizontal fade than SVG.
     if (!activityEnabled) {
       ctx.save();
       ctx.globalCompositeOperation = "destination-in";
@@ -1602,7 +1602,7 @@ class LokioClimateCard extends HTMLElement {
       ctx.fillStyle = bottom;
       ctx.fillRect(0, 0, w, h);
       const edge = ctx.createLinearGradient(0, 0, w, 0);
-      for (const [offset, alpha] of [[0, 0], [0.17, 1], [0.83, 1], [1, 0]]) {
+      for (const [offset, alpha] of [[0, 0], [0.085, 1], [0.915, 1], [1, 0]]) {
         edge.addColorStop(offset, alpha ? "white" : "transparent");
       }
       ctx.fillStyle = edge;
@@ -1619,8 +1619,8 @@ class LokioClimateCard extends HTMLElement {
     ctx.save();
     const stroke = ctx.createLinearGradient(0, 0, cssWidth, 0);
     stroke.addColorStop(0, "transparent");
-    stroke.addColorStop(0.17, color);
-    stroke.addColorStop(0.83, color);
+    stroke.addColorStop(0.085, color);
+    stroke.addColorStop(0.915, color);
     stroke.addColorStop(1, "transparent");
     ctx.strokeStyle = stroke;
     ctx.lineWidth = lineWidth;

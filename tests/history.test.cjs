@@ -609,6 +609,8 @@ test("Canvas is default; geometry and graph data match SVG", async () => {
   h.card._config.graph.renderer = "svg";
   const svg = h.card._graphSvg("#fff");
   assert.match(svg, /<svg class="graph-svg"/);
+  assert.match(svg, /<stop offset="17%" stop-color="white" stop-opacity="1"/);
+  assert.match(svg, /<stop offset="83%" stop-color="white" stop-opacity="1"/);
   assert.equal(h.card._canvasGraphData, null);
 
   h.card._config.graph.renderer = "canvas";
@@ -636,16 +638,30 @@ test("Canvas is default; geometry and graph data match SVG", async () => {
   const count = calls.length;
   h.card._drawCanvasGraph();
   assert.equal(calls.length, count);
-  assert.ok(calls.some(([name, offset]) => name === "stop" && offset === 0.17));
+  const gradientOffsets = recorded => {
+    const gradients = [];
+    for (const [name, offset] of recorded) {
+      if (name === "createLinearGradient") gradients.push([]);
+      if (name === "stop") gradients.at(-1).push(offset);
+    }
+    return gradients;
+  };
+  assert.deepEqual(gradientOffsets(calls), [[0, 0.085, 0.915, 1]]);
   el.clientWidth = 400;
   el.clientHeight = 102;
   h.card._drawCanvasGraph();
   assert.equal(el.width, 400);
   assert.equal(el.height, 102);
   assert.ok(calls.length > count);
+  calls.length = 0;
   h.card._canvasGraphData = { ...data, activityEnabled: false, target: null };
   h.card._drawCanvasGraph();
-  assert.ok(calls.some(([name, offset]) => name === "stop" && offset === 0.65));
+  assert.deepEqual(gradientOffsets(calls), [
+    [0, 1],               // ordinary area fill
+    [0, 0.65, 1],         // unchanged vertical mask
+    [0, 0.085, 0.915, 1], // horizontal mask
+    [0, 0.085, 0.915, 1], // metric stroke
+  ]);
 });
 
 test("unknown graph renderer falls back to Canvas", () => {
@@ -669,7 +685,7 @@ test("hidden mode computes graph data but returns constant placeholder", async (
   assert.equal(h.card._graphMarkup("#000"), markup);
 });
 
-test("beta.4 disabled mode skips history, timer and graph computation", async () => {
+test("disabled mode skips history, timer and graph computation", async () => {
   const h = setup();
   await tick();
   const count = h.requests.length;
@@ -679,7 +695,7 @@ test("beta.4 disabled mode skips history, timer and graph computation", async ()
   h.card.connectedCallback();
   h.card._graphSvg = () => { throw Error("graph computation must not run"); };
   await tick();
-  assert.equal(h.card.constructor.version, "0.4.7-beta.4");
+  assert.equal(h.card.constructor.version, "0.4.7-beta.5");
   assert.equal(h.card._config.graph.renderer, "disabled");
   assert.equal(h.requests.length, count);
   assert.equal(h.intervals(), intervals);

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.7-beta.5
+
+- Halve Canvas horizontal edge fading from 17% to 8.5% of graph width per side (gradient stops 0.085 and 0.915), for the metric line and ordinary area fill.
+- Keep Canvas as the default. Preserve vertical fading, activity shading, target lines, stroke widths, colors, DPR sizing, layout, and legacy SVG rendering.
+- Add regression assertions for both Canvas edge gradients and unchanged SVG/vertical fade stops.
+
 ## 0.4.7-beta.4
 
 - Make Canvas the default; retain SVG and diagnostic modes.
@@ -93,6 +99,12 @@
 - No changes to activity state detection: climate activity still uses `hvac_mode`/entity state, with `hvac_action` only assisting color selection for composite modes.
 
 # Changelog
+
+## 0.4.7-beta.5
+
+- Halve Canvas horizontal edge fading from 17% to 8.5% of graph width per side (gradient stops 0.085 and 0.915), for the metric line and ordinary area fill.
+- Keep Canvas as the default. Preserve vertical fading, activity shading, target lines, stroke widths, colors, DPR sizing, layout, and legacy SVG rendering.
+- Add regression assertions for both Canvas edge gradients and unchanged SVG/vertical fade stops.
 
 
 ## 0.3.31

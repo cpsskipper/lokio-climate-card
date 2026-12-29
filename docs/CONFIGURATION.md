@@ -46,7 +46,7 @@ graph:
 
 | Option | Description |
 | --- | --- |
-| `renderer` | `canvas` (default) or `svg` / `hidden` / `disabled`. Disabled skips history requests, graph calculations and the refresh timer. Hidden computes graph data without drawing or updating labels; canvas retains its DOM element across history updates. Canvas uses native gradients and bitmap compositing for edge and bottom fading, CSS-pixel stroke widths and DPR-aware sizing (up to 3). |
+| `renderer` | `canvas` (default) or `svg` / `hidden` / `disabled`. Disabled skips history requests, graph calculations and the refresh timer. Hidden computes graph data without drawing or updating labels; canvas retains its DOM element across history updates. Canvas uses native gradients and bitmap compositing for edge and bottom fading, CSS-pixel stroke widths and DPR-aware sizing (up to 3). In beta.5, the horizontal fade covers 8.5% of the graph width per side for the metric line and ordinary area fill. The vertical fade, activity shading, target line and legacy SVG are unchanged. |
 | `hours_to_show` | Rolling history window in hours ending at the current time, shared by all metrics; confirmed unchanged values extend to the present |
 | `points` | Optional maximum number of source points; `null` keeps all available points |
 | `smoothing` | Shape-preserving PCHIP smoothing from `0` (linear) to `1` (full); no time reversal or overshoot |

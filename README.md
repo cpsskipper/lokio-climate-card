@@ -2,7 +2,7 @@
 
 Standalone multi-room climate card for Home Assistant dashboards.
 
-**Current development version: 0.4.7-beta.4**
+**Current development version: 0.4.7-beta.5**
 
 Lokio Climate Card combines room selection, climate state, temperature/humidity/CO₂ sensors, target-temperature controls, device status and a Recorder history graph in one custom card. Selected room and graph metric are stored locally in the browser, so no helper entities or synchronization automation are required.
 
@@ -64,14 +64,14 @@ All entity IDs above are examples. Replace them with entities from your Home Ass
 
 ## Experimental Canvas renderer (beta)
 
-Canvas 2D is the default in beta.4. To select it explicitly:
+Canvas 2D remains the default in beta.5. To select it explicitly:
 
 ```yaml
 graph:
   renderer: canvas
 ```
 
-All existing history, scaling, smoothing, activity shading and target-line settings still apply. Canvas uses native gradients and bitmap compositing for edge and bottom fading, CSS-pixel stroke widths and device-pixel-ratio sizing (capped at 3). Beta.3 Canvas passed the tablet test; beta.4 visual changes require device testing. To revert, use `renderer: svg`.
+All existing history, scaling, smoothing, activity shading and target-line settings still apply. Canvas uses native gradients and bitmap compositing for edge and bottom fading, CSS-pixel stroke widths and device-pixel-ratio sizing (capped at 3). Beta.5 halves the horizontal fade zone from 17% to 8.5% of the graph width at each edge, for both the temperature/metric line and the ordinary area fill. Vertical fading, activity shading, target lines and legacy SVG are unchanged. Beta.4 Canvas passed the tablet test without rendering artifacts; beta.5 still requires device testing. To revert, use `renderer: svg`.
 
 ## Recommended graph configuration
 
@@ -401,4 +401,4 @@ When `graph.activity.enabled: true`, climate activity is determined primarily fr
 
 ### Diagnostic modes
 
-`graph.renderer: disabled` skips history requests, graph calculations and the graph refresh timer while retaining the card layout. `hidden` still processes history. Verify the registered build in the browser console with `customElements.get("lokio-climate-card").version` (expected `0.4.7-beta.4`). Canvas is the default.
+`graph.renderer: disabled` skips history requests, graph calculations and the graph refresh timer while retaining the card layout. `hidden` still processes history. Verify the registered build in the browser console with `customElements.get("lokio-climate-card").version` (expected `0.4.7-beta.5`). Canvas is the default.
