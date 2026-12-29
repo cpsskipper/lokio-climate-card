@@ -2,7 +2,7 @@
 
 Standalone multi-room climate card for Home Assistant dashboards.
 
-**Current version: 0.4.6**
+**Current development version: 0.4.7-beta.1**
 
 Lokio Climate Card combines room selection, climate state, temperature/humidity/CO₂ sensors, target-temperature controls, device status and a Recorder history graph in one custom card. Selected room and graph metric are stored locally in the browser, so no helper entities or synchronization automation are required.
 
@@ -62,6 +62,17 @@ rooms:
 
 All entity IDs above are examples. Replace them with entities from your Home Assistant instance.
 
+## Experimental Canvas renderer (beta)
+
+SVG remains the default. For Android WebView graphics troubleshooting, enable the optional Canvas 2D renderer:
+
+```yaml
+graph:
+  renderer: canvas
+```
+
+All existing history, scaling, smoothing, activity shading and target-line settings still apply. The Canvas path draws natively without SVG masks; edge fading is omitted intentionally in this beta and scaled line thickness may differ slightly. It has not yet been validated on Android devices. To revert, use `renderer: svg` or remove the setting.
+
 ## Recommended graph configuration
 
 ```yaml
@@ -102,7 +113,7 @@ Version 0.4.0 changes the way the card updates, without requiring any new YAML o
 - `refresh_seconds` (default 300, minimum 30) controls how often Recorder is refreshed, rather than refetching the whole window after every state change.
 - After the first full-window request, regular requests fetch only the recent tail with a 120-second overlap. A full-window reconciliation occurs on the next refresh after an hour; a longer inactive period can also require a full refresh. This is intended to recover delayed Recorder writes.
 - Live changes are appended while requests are running; a failed refresh retains the last cached history and backs off before retrying.
-- Repeated identical device snapshots and setpoints are compressed into transitions. Sensor history keeps its measurements and the same optional point limit/smoothing settings. The graph SVG is regenerated only when its input or rolling time window changes.
+- Repeated identical device snapshots and setpoints are compressed into transitions. Sensor history keeps its measurements and the same optional point limit/smoothing settings. The graph model is regenerated only when its input or rolling time window changes.
 
 The history cache exists only for the lifetime of the card instance, not in localStorage. Reloading the dashboard starts a new cache. Activity mode still requires additional history for configured devices, but disabled features do not make those requests.
 

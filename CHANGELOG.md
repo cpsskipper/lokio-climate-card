@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.7-beta.1
+
+- Add opt-in `graph.renderer: canvas` for diagnosing Android WebView SVG rendering artifacts.
+- Keep SVG as the default. Canvas uses the existing history and interpolation, draws native lines and clipped activity shading, and omits SVG edge masks during the beta.
+- Keep dashboard geometry and configuration compatible with 0.4.6. Android behavior is not yet verified.
+
 ## 0.4.6
 
 - Replace Catmull–Rom with time-aware, shape-preserving PCHIP interpolation to prevent loops and artificial extrema on irregular sensor histories.

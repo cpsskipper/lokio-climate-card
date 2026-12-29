@@ -1,11 +1,11 @@
 /*
  * Lokio Climate Card
  * Standalone Lovelace climate dashboard card for Home Assistant.
- * v0.4.6
+ * v0.4.7-beta.1
  */
 
 const CARD_TAG = "lokio-climate-card";
-const VERSION = "0.4.6";
+const VERSION = "0.4.7-beta.1";
 
 const MODE_LABELS = {
   cool: "Охлаждение",
@@ -102,6 +102,7 @@ class LokioClimateCard extends HTMLElement {
       room_columns: 4,
       ...config,
       graph: {
+        renderer: "svg",
         hours_to_show: 24,
         points: null,
         smoothing: 0.15,
@@ -156,6 +157,7 @@ class LokioClimateCard extends HTMLElement {
       rooms: config.rooms.map((room, index) => this._normalizeRoom(room, index)),
     };
 
+    normalized.graph.renderer = normalized.graph.renderer === "canvas" ? "canvas" : "svg";
     this._config = normalized;
     // Configuration changes invalidate requests from the previous configuration.
     this._historyCache = new Map();
@@ -646,10 +648,10 @@ class LokioClimateCard extends HTMLElement {
     if (dirty) this._queueRender();
   }
 
-  _activityRects(minT, maxT, w, h) {
-    if (!this._activityEnabled()) return "";
+  _activityRects(minT, maxT, w, h, asData = false) {
+    if (!this._activityEnabled()) return asData ? [] : "";
     const room = this._currentRoom();
-    if (!room || this._activityHistoryRoomId !== room.id) return "";
+    if (!room || this._activityHistoryRoomId !== room.id) return asData ? [] : "";
 
     const cfg = this._config.graph.activity || {};
     const span = Math.max(1, maxT - minT);
@@ -676,7 +678,11 @@ class LokioClimateCard extends HTMLElement {
           const x2 = x(to);
           const width = Math.max(0, x2 - x1);
           if (width >= 0.2) {
-            rects.push(`<rect x="${x1.toFixed(2)}" y="0" width="${width.toFixed(2)}" height="${h}" fill="${this._escape(active.style.color)}" fill-opacity="${active.style.opacity.toFixed(3)}" />`);
+            if (asData) {
+              rects.push({ x: x1, y: 0, width, height: h, fill: active.style.color, opacity: active.style.opacity });
+            } else {
+              rects.push(`<rect x="${x1.toFixed(2)}" y="0" width="${width.toFixed(2)}" height="${h}" fill="${this._escape(active.style.color)}" fill-opacity="${active.style.opacity.toFixed(3)}" />`);
+            }
           }
         }
         active = null;
@@ -775,10 +781,11 @@ class LokioClimateCard extends HTMLElement {
       });
     }
 
+    if (asData) return rects;
     return rects.length ? `<g class="activity-layer" pointer-events="none">${rects.join("")}</g>` : "";
   }
 
-  _targetTemperaturePath(minT, maxT, x, y) {
+  _targetTemperaturePath(minT, maxT, x, y, asData = false) {
     if (!this._activityEnabled()) return "";
     const room = this._currentRoom();
     if (!room) return "";
@@ -849,6 +856,7 @@ class LokioClimateCard extends HTMLElement {
     const color = cfg.color || "#66bb6a";
     const width = Math.max(0.5, Number(cfg.line_width) || 1.2);
     const opacity = Math.max(0, Math.min(1, Number(cfg.opacity) || 0.95));
+    if (asData) return { d, color, width, opacity };
     return `<path class="target-temperature-line" d="${d}" fill="none" stroke="${this._escape(color)}" stroke-opacity="${opacity.toFixed(3)}" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" pointer-events="none" />`;
   }
 
@@ -1267,6 +1275,8 @@ class LokioClimateCard extends HTMLElement {
   }
 
   _graphSvg(accent) {
+    this._canvasGraphData = null;
+    const useCanvas = this._config.graph.renderer === "canvas";
     let points = this._cachedGraphPoints(this._history);
     const w = 640;
     const h = 124;
@@ -1435,8 +1445,15 @@ class LokioClimateCard extends HTMLElement {
     const color = accent || "var(--climate-accent)";
     const showExtrema = this._config.graph.show_extrema !== false;
     const activityEnabled = this._activityEnabled();
-    const activityRects = this._activityRects(minT, maxT, w, h);
-    const targetTemperaturePath = activityEnabled ? this._targetTemperaturePath(minT, maxT, x, y) : "";
+    const activityRects = this._activityRects(minT, maxT, w, h, useCanvas);
+    const targetTemperaturePath = activityEnabled ? this._targetTemperaturePath(minT, maxT, x, y, useCanvas) : "";
+    if (useCanvas) {
+      this._canvasGraphData = {
+        w, h, line, area, color, activityEnabled, activityRects,
+        target: targetTemperaturePath,
+        lineWidth: Number(this._config.graph.line_width) || 2,
+      };
+    }
 
     const timeLabelCountRaw = Number(this._config.graph.time_labels);
     const timeLabelCount = Number.isFinite(timeLabelCountRaw)
@@ -1457,7 +1474,7 @@ class LokioClimateCard extends HTMLElement {
         <div class="extrema-block min-block"><span class="extrema-label">Min</span><span class="extrema-value">${this._escape(formatValue(rawMinV))}</span><span class="extrema-time">${this._escape(formatTime(minPoint.t))}</span></div>
         <div class="extrema-block max-block"><span class="extrema-label">Max</span><span class="extrema-value">${this._escape(formatValue(rawMaxV))}</span><span class="extrema-time">${this._escape(formatTime(maxPoint.t))}</span></div>
       </div>` : ""}
-      <svg class="graph-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-label="График">
+      ${useCanvas ? `<canvas class="graph-canvas" width="1280" height="248" role="img" aria-label="График"></canvas>` : `<svg class="graph-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-label="График">
         <defs>
           <linearGradient id="lokio-fill" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="${color}" stop-opacity="0.18" />
@@ -1494,9 +1511,75 @@ class LokioClimateCard extends HTMLElement {
           <path d="${line}" fill="none" stroke="${color}" stroke-width="${Number(this._config.graph.line_width) || 2}" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" />
         </g>
         ${targetTemperaturePath ? `<g class="target-temperature-layer">${targetTemperaturePath}</g>` : ""}
-      </svg>
+      </svg>`}
       ${verticalAxisLabels}
       ${timeLabels ? `<div class="graph-time-axis${showVerticalAxis ? " has-y-axis" : ""}" style="--time-label-count:${ticks.length}">${timeLabels}</div>` : ""}`;
+  }
+
+  _drawCanvasGraph() {
+    const data = this._canvasGraphData;
+    if (!data || this._config.graph.renderer !== "canvas") return;
+    const canvas = this.shadowRoot.querySelector(".graph-canvas");
+    if (!canvas) return;
+    if (canvas === this._lastCanvas && data === this._lastCanvasData) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const { w, h, line, area, activityEnabled, activityRects, target, lineWidth } = data;
+    const colorStyle = getComputedStyle(canvas);
+    const resolveColor = (value, fallback = "#ff9d45") => {
+      let color = String(value || fallback).trim();
+      for (let i = 0; i < 5; i++) {
+        const match = color.match(/^var\(\s*(--[\w-]+)\s*(?:,\s*(.*))?\)$/);
+        if (!match) break;
+        color = colorStyle.getPropertyValue(match[1]).trim() || match[2] || fallback;
+      }
+      return color;
+    };
+    const color = resolveColor(data.color);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.setTransform(canvas.width / w, 0, 0, canvas.height / h, 0, 0);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    const areaPath = new Path2D(area);
+    const linePath = new Path2D(line);
+
+    if (activityEnabled) {
+      ctx.save();
+      ctx.clip(areaPath);
+      for (const rect of activityRects) {
+        ctx.globalAlpha = rect.opacity;
+        ctx.fillStyle = resolveColor(rect.fill);
+        ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+      }
+      ctx.restore();
+    } else {
+      ctx.save();
+      const fill = ctx.createLinearGradient(0, 0, 0, h);
+      fill.addColorStop(0, color);
+      fill.addColorStop(1, "transparent");
+      ctx.globalAlpha = 0.18;
+      ctx.fillStyle = fill;
+      ctx.fill(areaPath);
+      ctx.restore();
+    }
+    // Diagnostic: crisp edges; no SVG masks or compositing filters.
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lineWidth * h / 102;
+    ctx.stroke(linePath);
+    ctx.restore();
+
+    if (target) {
+      ctx.save();
+      ctx.strokeStyle = resolveColor(target.color, "#66bb6a");
+      ctx.globalAlpha = target.opacity;
+      ctx.lineWidth = target.width * h / 102;
+      ctx.stroke(new Path2D(target.d));
+      ctx.restore();
+    }
+    this._lastCanvas = canvas;
+    this._lastCanvasData = data;
   }
 
   _visibleSignature() {
@@ -1594,6 +1677,7 @@ class LokioClimateCard extends HTMLElement {
       root.querySelector(".graph").innerHTML = markup;
       this._renderedGraph = markup;
     }
+    this._drawCanvasGraph();
   }
 
   _render() {
@@ -1695,6 +1779,7 @@ class LokioClimateCard extends HTMLElement {
       ${roomButtons}
     `;
 
+    this._drawCanvasGraph();
     this.shadowRoot.querySelectorAll("[data-room]").forEach((el) => {
       el.onclick = () => this._selectRoom(el.dataset.room);
     });
@@ -1785,6 +1870,7 @@ class LokioClimateCard extends HTMLElement {
       .max-block { align-items:flex-end; text-align:right; }
       .extrema-label, .extrema-value, .extrema-time { display:block; }
       .graph-svg { position:absolute; left:-14px; right:-18px; bottom:18px; width:calc(100% + 32px); height:102px; display:block; overflow:visible; }
+      .graph-canvas { position:absolute; left:-14px; right:-18px; bottom:18px; width:calc(100% + 32px); height:102px; display:block; overflow:visible; }
       .graph-y-axis { position:absolute; left:-8px; top:35px; bottom:23px; display:flex; flex-direction:column; justify-content:space-between; align-items:flex-start; pointer-events:none; color:var(--lokio-button-card-state-color, var(--secondary-text-color)); font-size:9px; font-weight:400; line-height:10px; opacity:.82; z-index:3; }
       .graph-y-axis span { white-space:nowrap; }
       .graph-time-axis { position:absolute; left:-8px; right:-12px; bottom:4px; height:10px; display:block; pointer-events:none; color:var(--lokio-button-card-state-color, var(--secondary-text-color)); font-size:9px; font-weight:400; line-height:10px; opacity:.82; z-index:3; }

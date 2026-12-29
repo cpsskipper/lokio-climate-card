@@ -30,6 +30,8 @@ function harness() {
     requestAnimationFrame: () => 1,
     setInterval: () => ++intervalCount, clearInterval: () => {},
     setTimeout, clearTimeout, console: { info() {}, warn() {} },
+    Path2D: class { constructor(d) { this.d = d; } },
+    getComputedStyle: () => ({ getPropertyValue: () => "" }),
   };
   vm.runInNewContext(source, context);
   return { card: new Card(), advance: ms => { now += ms; }, now: () => now,
@@ -596,3 +598,46 @@ for (const smoothing of [0, 0.1, 0.5, 0.8, 1]) {
     }
   });
 }
+
+test("Canvas is opt-in; geometry and graph data match SVG", async () => {
+  const h = setup();
+  await tick();
+  assert.equal(h.card._config.graph.renderer, "svg");
+  const svg = h.card._graphSvg("#fff");
+  assert.match(svg, /<svg class="graph-svg"/);
+  assert.equal(h.card._canvasGraphData, null);
+
+  h.card._config.graph.renderer = "canvas";
+  const canvas = h.card._graphSvg("#fff");
+  assert.match(canvas, /<canvas class="graph-canvas"/);
+  assert.doesNotMatch(canvas, /<svg|<mask|<clipPath/);
+  const data = h.card._canvasGraphData;
+  assert.ok(data.line && data.area && data.activityRects.length && data.target.d);
+  assert.ok(svg.includes(data.line));
+  assert.ok(svg.includes(data.target.d));
+  assert.equal(data.w, 640);
+  assert.equal(data.h, 124);
+  const svgRule = /\.graph-svg \{([^}]+)\}/.exec(source)[1];
+  const canvasRule = /\.graph-canvas \{([^}]+)\}/.exec(source)[1];
+  assert.equal(canvasRule, svgRule);
+
+  const calls = [];
+  const ctx = new Proxy({}, { get: (_, name) => (...args) => { calls.push([name, ...args]); } });
+  const el = { width: 1280, height: 248, getContext: type => { assert.equal(type, "2d"); return ctx; } };
+  h.card.shadowRoot = { querySelector: selector => selector === ".graph-canvas" ? el : null };
+  h.card._drawCanvasGraph();
+  assert.ok(calls.some(([name]) => name === "clip"));
+  assert.ok(calls.some(([name]) => name === "fillRect"));
+  assert.equal(calls.filter(([name]) => name === "stroke").length, 2);
+  const count = calls.length;
+  h.card._drawCanvasGraph();
+  assert.equal(calls.length, count);
+});
+
+test("unknown graph renderer falls back to SVG", () => {
+  const h = setup();
+  h.card.setConfig({ ...h.config, graph: { ...h.config.graph, renderer: "invalid" } });
+  assert.equal(h.card._config.graph.renderer, "svg");
+  h.card.setConfig({ ...h.config, graph: { ...h.config.graph, renderer: "canvas" } });
+  assert.equal(h.card._config.graph.renderer, "canvas");
+});
