@@ -12,7 +12,7 @@ reset_metric_on_room_change: true
 # Built-in Recorder graph.
 graph:
   # svg (default) or canvas (experimental Android WebView workaround)
-  renderer: svg
+  renderer: canvas
   # Rolling history window in hours ending now, shared by all metrics.
   hours_to_show: 24
 

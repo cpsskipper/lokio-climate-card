@@ -1,11 +1,11 @@
 /*
  * Lokio Climate Card
  * Standalone Lovelace climate dashboard card for Home Assistant.
- * v0.4.7-beta.3
+ * v0.4.7-beta.4
  */
 
 const CARD_TAG = "lokio-climate-card";
-const VERSION = "0.4.7-beta.3";
+const VERSION = "0.4.7-beta.4";
 
 const MODE_LABELS = {
   cool: "Охлаждение",
@@ -102,7 +102,7 @@ class LokioClimateCard extends HTMLElement {
       room_columns: 4,
       ...config,
       graph: {
-        renderer: "svg",
+        renderer: "canvas",
         hours_to_show: 24,
         points: null,
         smoothing: 0.15,
@@ -157,7 +157,7 @@ class LokioClimateCard extends HTMLElement {
       rooms: config.rooms.map((room, index) => this._normalizeRoom(room, index)),
     };
 
-    normalized.graph.renderer = ["canvas", "hidden", "disabled"].includes(normalized.graph.renderer) ? normalized.graph.renderer : "svg";
+    normalized.graph.renderer = ["svg", "canvas", "hidden", "disabled"].includes(normalized.graph.renderer) ? normalized.graph.renderer : "canvas";
     this._config = normalized;
     // Configuration changes invalidate requests from the previous configuration.
     this._historyCache = new Map();
@@ -184,6 +184,8 @@ class LokioClimateCard extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this._canvasResizeObserver?.disconnect();
+    this._observedCanvas = null;
     clearInterval(this._refreshTimer);
     this._refreshTimer = null;
     clearTimeout(this._holdTimer);
@@ -1520,10 +1522,27 @@ class LokioClimateCard extends HTMLElement {
 
   _drawCanvasGraph() {
     const data = this._canvasGraphData;
-    if (this._config.graph.renderer !== "canvas") return;
+    if (this._config.graph.renderer !== "canvas") {
+      this._canvasResizeObserver?.disconnect();
+      this._observedCanvas = null;
+      return;
+    }
     const canvas = this.shadowRoot.querySelector(".graph-canvas");
     if (!canvas) return;
-    if (canvas === this._lastCanvas && data === this._lastCanvasData) return;
+    if (typeof ResizeObserver !== "undefined" && this._observedCanvas !== canvas) {
+      this._canvasResizeObserver?.disconnect();
+      this._canvasResizeObserver = new ResizeObserver(() => this._drawCanvasGraph());
+      this._canvasResizeObserver.observe(canvas);
+      this._observedCanvas = canvas;
+    }
+    const cssWidth = canvas.clientWidth || 640;
+    const cssHeight = canvas.clientHeight || 102;
+    const dpr = Math.min(3, Math.max(1, globalThis.devicePixelRatio || 1));
+    const pixelWidth = Math.max(1, Math.round(cssWidth * dpr));
+    const pixelHeight = Math.max(1, Math.round(cssHeight * dpr));
+    const resized = canvas.width !== pixelWidth || canvas.height !== pixelHeight;
+    if (canvas === this._lastCanvas && data === this._lastCanvasData && !resized) return;
+    if (resized) { canvas.width = pixelWidth; canvas.height = pixelHeight; }
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     if (!data) {
@@ -1572,19 +1591,48 @@ class LokioClimateCard extends HTMLElement {
       ctx.fill(areaPath);
       ctx.restore();
     }
-    // Diagnostic: crisp edges; no SVG masks or compositing filters.
+    // Fade only the ordinary fill, matching the original SVG masks.
+    if (!activityEnabled) {
+      ctx.save();
+      ctx.globalCompositeOperation = "destination-in";
+      const bottom = ctx.createLinearGradient(0, 0, 0, h);
+      bottom.addColorStop(0, "white");
+      bottom.addColorStop(0.65, "white");
+      bottom.addColorStop(1, "transparent");
+      ctx.fillStyle = bottom;
+      ctx.fillRect(0, 0, w, h);
+      const edge = ctx.createLinearGradient(0, 0, w, 0);
+      for (const [offset, alpha] of [[0, 0], [0.17, 1], [0.83, 1], [1, 0]]) {
+        edge.addColorStop(offset, alpha ? "white" : "transparent");
+      }
+      ctx.fillStyle = edge;
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
+    }
+    // Transform geometry into CSS pixels, not the stroke width.
+    ctx.setTransform(canvas.width / cssWidth, 0, 0, canvas.height / cssHeight, 0, 0);
+    const scaledPath = (path) => {
+      const result = new Path2D();
+      result.addPath(path, new DOMMatrix([cssWidth / w, 0, 0, cssHeight / h, 0, 0]));
+      return result;
+    };
     ctx.save();
-    ctx.strokeStyle = color;
-    ctx.lineWidth = lineWidth * h / 102;
-    ctx.stroke(linePath);
+    const stroke = ctx.createLinearGradient(0, 0, cssWidth, 0);
+    stroke.addColorStop(0, "transparent");
+    stroke.addColorStop(0.17, color);
+    stroke.addColorStop(0.83, color);
+    stroke.addColorStop(1, "transparent");
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = lineWidth;
+    ctx.stroke(scaledPath(linePath));
     ctx.restore();
 
     if (target) {
       ctx.save();
       ctx.strokeStyle = resolveColor(target.color, "#66bb6a");
       ctx.globalAlpha = target.opacity;
-      ctx.lineWidth = target.width * h / 102;
-      ctx.stroke(new Path2D(target.d));
+      ctx.lineWidth = target.width;
+      ctx.stroke(scaledPath(new Path2D(target.d)));
       ctx.restore();
     }
     this._lastCanvas = canvas;

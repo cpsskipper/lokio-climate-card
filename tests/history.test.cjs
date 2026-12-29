@@ -30,7 +30,8 @@ function harness() {
     requestAnimationFrame: () => 1,
     setInterval: () => ++intervalCount, clearInterval: () => {},
     setTimeout, clearTimeout, console: { info() {}, warn() {} },
-    Path2D: class { constructor(d) { this.d = d; } },
+    Path2D: class { constructor(d) { this.d = d; } addPath(path, matrix) { this.path = path; this.matrix = matrix; } },
+    DOMMatrix: class { constructor(values) { this.values = values; } },
     getComputedStyle: () => ({ getPropertyValue: () => "" }),
   };
   vm.runInNewContext(source, context);
@@ -38,13 +39,13 @@ function harness() {
     intervals: () => intervalCount };
 }
 
-const setup = (activity = true) => {
+const setup = (activity = true, renderer = "svg") => {
   const h = harness();
   const t = h.now();
   const climate = "climate.vent", temp = "sensor.temp", humidity = "sensor.humidity", co2 = "sensor.co2";
   const config = {
     reset_metric_on_room_change: false,
-    graph: { refresh_seconds: 300, points: 120, activity: { enabled: activity } },
+    graph: { renderer, refresh_seconds: 300, points: 120, activity: { enabled: activity } },
     rooms: [
       { id: "one", name: "One", climate, hrv: climate, radiator: "switch.rad",
         sensors: { temperature: temp, humidity, co2 } },
@@ -393,7 +394,7 @@ function flatSetup({ history = "seed", since = 48 * 60 * MIN, value = 23.8, acti
   };
   const hass = () => ({ states: { ...states }, callApi });
   h.card.setConfig({
-    graph: { hours_to_show: 24, points: 40, smoothing: 0.8, activity: { enabled: activity } },
+    graph: { renderer: "svg", hours_to_show: 24, points: 40, smoothing: 0.8, activity: { enabled: activity } },
     rooms: [{ id: "flat", name: "Flat", climate, radiator, sensors: { temperature: sensor } }],
   });
   h.card.hass = hass();
@@ -599,10 +600,13 @@ for (const smoothing of [0, 0.1, 0.5, 0.8, 1]) {
   });
 }
 
-test("Canvas is opt-in; geometry and graph data match SVG", async () => {
-  const h = setup();
+test("Canvas is default; geometry and graph data match SVG", async () => {
+  const h = setup(true, undefined);
+  const { renderer, ...graph } = h.config.graph;
+  h.card.setConfig({ ...h.config, graph });
   await tick();
-  assert.equal(h.card._config.graph.renderer, "svg");
+  assert.equal(h.card._config.graph.renderer, "canvas");
+  h.card._config.graph.renderer = "svg";
   const svg = h.card._graphSvg("#fff");
   assert.match(svg, /<svg class="graph-svg"/);
   assert.equal(h.card._canvasGraphData, null);
@@ -622,7 +626,7 @@ test("Canvas is opt-in; geometry and graph data match SVG", async () => {
   assert.equal(canvasRule, svgRule);
 
   const calls = [];
-  const ctx = new Proxy({}, { get: (_, name) => (...args) => { calls.push([name, ...args]); } });
+  const ctx = new Proxy({}, { get: (_, name) => (...args) => { calls.push([name, ...args]); if (name === "createLinearGradient") return { addColorStop: (...stop) => calls.push(["stop", ...stop]) }; } });
   const el = { width: 1280, height: 248, getContext: type => { assert.equal(type, "2d"); return ctx; } };
   h.card.shadowRoot = { querySelector: selector => selector === ".graph-canvas" ? el : null };
   h.card._drawCanvasGraph();
@@ -632,12 +636,22 @@ test("Canvas is opt-in; geometry and graph data match SVG", async () => {
   const count = calls.length;
   h.card._drawCanvasGraph();
   assert.equal(calls.length, count);
+  assert.ok(calls.some(([name, offset]) => name === "stop" && offset === 0.17));
+  el.clientWidth = 400;
+  el.clientHeight = 102;
+  h.card._drawCanvasGraph();
+  assert.equal(el.width, 400);
+  assert.equal(el.height, 102);
+  assert.ok(calls.length > count);
+  h.card._canvasGraphData = { ...data, activityEnabled: false, target: null };
+  h.card._drawCanvasGraph();
+  assert.ok(calls.some(([name, offset]) => name === "stop" && offset === 0.65));
 });
 
-test("unknown graph renderer falls back to SVG", () => {
+test("unknown graph renderer falls back to Canvas", () => {
   const h = setup();
   h.card.setConfig({ ...h.config, graph: { ...h.config.graph, renderer: "invalid" } });
-  assert.equal(h.card._config.graph.renderer, "svg");
+  assert.equal(h.card._config.graph.renderer, "canvas");
   h.card.setConfig({ ...h.config, graph: { ...h.config.graph, renderer: "canvas" } });
   assert.equal(h.card._config.graph.renderer, "canvas");
 });
@@ -655,7 +669,7 @@ test("hidden mode computes graph data but returns constant placeholder", async (
   assert.equal(h.card._graphMarkup("#000"), markup);
 });
 
-test("beta.3 disabled mode skips history, timer and graph computation", async () => {
+test("beta.4 disabled mode skips history, timer and graph computation", async () => {
   const h = setup();
   await tick();
   const count = h.requests.length;
@@ -665,7 +679,7 @@ test("beta.3 disabled mode skips history, timer and graph computation", async ()
   h.card.connectedCallback();
   h.card._graphSvg = () => { throw Error("graph computation must not run"); };
   await tick();
-  assert.equal(h.card.constructor.version, "0.4.7-beta.3");
+  assert.equal(h.card.constructor.version, "0.4.7-beta.4");
   assert.equal(h.card._config.graph.renderer, "disabled");
   assert.equal(h.requests.length, count);
   assert.equal(h.intervals(), intervals);

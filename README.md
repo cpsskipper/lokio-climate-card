@@ -2,7 +2,7 @@
 
 Standalone multi-room climate card for Home Assistant dashboards.
 
-**Current development version: 0.4.7-beta.3**
+**Current development version: 0.4.7-beta.4**
 
 Lokio Climate Card combines room selection, climate state, temperature/humidity/CO₂ sensors, target-temperature controls, device status and a Recorder history graph in one custom card. Selected room and graph metric are stored locally in the browser, so no helper entities or synchronization automation are required.
 
@@ -64,14 +64,14 @@ All entity IDs above are examples. Replace them with entities from your Home Ass
 
 ## Experimental Canvas renderer (beta)
 
-SVG remains the default. For Android WebView graphics troubleshooting, enable the optional Canvas 2D renderer:
+Canvas 2D is the default in beta.4. To select it explicitly:
 
 ```yaml
 graph:
   renderer: canvas
 ```
 
-All existing history, scaling, smoothing, activity shading and target-line settings still apply. The Canvas path draws natively without SVG masks; edge fading is omitted intentionally in this beta and scaled line thickness may differ slightly. It has not yet been validated on Android devices. To revert, use `renderer: svg` or remove the setting.
+All existing history, scaling, smoothing, activity shading and target-line settings still apply. Canvas uses native gradients and bitmap compositing for edge and bottom fading, CSS-pixel stroke widths and device-pixel-ratio sizing (capped at 3). Beta.3 Canvas passed the tablet test; beta.4 visual changes require device testing. To revert, use `renderer: svg`.
 
 ## Recommended graph configuration
 
@@ -397,8 +397,8 @@ When `graph.activity.enabled: true`, climate activity is determined primarily fr
 
 ### Beta 2 diagnostic modes
 
-`graph.renderer: canvas` retains the canvas element across history updates and patches labels in place. `graph.renderer: hidden` computes history, paths and activity data but mounts only a constant empty graph placeholder, without drawing or updating graph labels. Both modes retain the 155px graph container. SVG remains the default. Test hidden first, then canvas, keeping the dashboard unchanged. Android results are not yet verified.
+`graph.renderer: canvas` retains the canvas element across history updates and patches labels in place. `graph.renderer: hidden` computes history, paths and activity data but mounts only a constant empty graph placeholder, without drawing or updating graph labels. Both modes retain the 155px graph container. Test hidden first, then canvas, keeping the dashboard unchanged.
 
-### Beta.3 diagnostic
+### Diagnostic modes
 
-`graph.renderer: disabled` skips history requests, graph calculations and the graph refresh timer while retaining the card layout. `hidden` still processes history. Verify the registered build in the browser console with `customElements.get("lokio-climate-card").version` (expected `0.4.7-beta.3`). SVG remains the default.
+`graph.renderer: disabled` skips history requests, graph calculations and the graph refresh timer while retaining the card layout. `hidden` still processes history. Verify the registered build in the browser console with `customElements.get("lokio-climate-card").version` (expected `0.4.7-beta.4`). Canvas is the default.

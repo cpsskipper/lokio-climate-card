@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.7-beta.4
+
+- Make Canvas the default; retain SVG and diagnostic modes.
+- Restore edge and bottom fading with Canvas gradients and bitmap compositing.
+- Use CSS-pixel stroke widths and DPR-aware sizing with resize redraw.
+- Beta.4 visual changes require Android device testing.
+
 ## 0.4.7-beta.3
 
 - Add disabled renderer for diagnostics without history requests, graph calculations or refresh timer.
