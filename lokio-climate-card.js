@@ -1,11 +1,11 @@
 /*
  * Lokio Climate Card
  * Standalone Lovelace climate dashboard card for Home Assistant.
- * v0.4.7-beta.1
+ * v0.4.7-beta.3
  */
 
 const CARD_TAG = "lokio-climate-card";
-const VERSION = "0.4.7-beta.1";
+const VERSION = "0.4.7-beta.3";
 
 const MODE_LABELS = {
   cool: "Охлаждение",
@@ -157,7 +157,7 @@ class LokioClimateCard extends HTMLElement {
       rooms: config.rooms.map((room, index) => this._normalizeRoom(room, index)),
     };
 
-    normalized.graph.renderer = normalized.graph.renderer === "canvas" ? "canvas" : "svg";
+    normalized.graph.renderer = ["canvas", "hidden", "disabled"].includes(normalized.graph.renderer) ? normalized.graph.renderer : "svg";
     this._config = normalized;
     // Configuration changes invalidate requests from the previous configuration.
     this._historyCache = new Map();
@@ -223,7 +223,7 @@ class LokioClimateCard extends HTMLElement {
   _startRefreshTimer() {
     clearInterval(this._refreshTimer);
     this._refreshTimer = null;
-    if (!this.isConnected || !this._config) return;
+    if (!this.isConnected || !this._config || this._config.graph.renderer === "disabled") return;
     // The timer also refreshes the rolling time axis if HA sends no events.
     this._refreshTimer = setInterval(() => {
       this._refreshSelected();
@@ -238,6 +238,8 @@ class LokioClimateCard extends HTMLElement {
   getGridOptions() {
     return { columns: 12, min_columns: 6, rows: "auto" };
   }
+
+  static get version() { return VERSION; }
 
   static getStubConfig() {
     return {
@@ -558,7 +560,7 @@ class LokioClimateCard extends HTMLElement {
   }
 
   _refreshSelected() {
-    if (!this._hass || !this._config || !this.isConnected) return;
+    if (!this._hass || !this._config || !this.isConnected || this._config.graph.renderer === "disabled") return;
     const sensor = this._entry(this._selectedSensorEntity(), "sensor");
     const devices = this._activityEntries(this._currentRoom());
     // The same climate can supply HRV activity and target attributes; the
@@ -618,7 +620,7 @@ class LokioClimateCard extends HTMLElement {
   }
 
   _syncHistory() {
-    if (!this._config) return;
+    if (!this._config || this._config.graph.renderer === "disabled") return;
     const room = this._currentRoom();
     const sensor = this._entry(this._selectedSensorEntity(), "sensor");
     const rows = sensor?.rows || this._emptyRows;
@@ -1276,7 +1278,7 @@ class LokioClimateCard extends HTMLElement {
 
   _graphSvg(accent) {
     this._canvasGraphData = null;
-    const useCanvas = this._config.graph.renderer === "canvas";
+    const useCanvas = this._config.graph.renderer !== "svg";
     let points = this._cachedGraphPoints(this._history);
     const w = 640;
     const h = 124;
@@ -1518,12 +1520,19 @@ class LokioClimateCard extends HTMLElement {
 
   _drawCanvasGraph() {
     const data = this._canvasGraphData;
-    if (!data || this._config.graph.renderer !== "canvas") return;
+    if (this._config.graph.renderer !== "canvas") return;
     const canvas = this.shadowRoot.querySelector(".graph-canvas");
     if (!canvas) return;
     if (canvas === this._lastCanvas && data === this._lastCanvasData) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
+    if (!data) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      this._lastCanvas = canvas;
+      this._lastCanvasData = null;
+      return;
+    }
     const { w, h, line, area, activityEnabled, activityRects, target, lineWidth } = data;
     const colorStyle = getComputedStyle(canvas);
     const resolveColor = (value, fallback = "#ff9d45") => {
@@ -1609,6 +1618,10 @@ class LokioClimateCard extends HTMLElement {
   }
 
   _graphMarkup(color) {
+    if (this._config.graph.renderer === "disabled") {
+      this._canvasGraphData = null;
+      return `<div class="graph-diagnostic-hidden" aria-hidden="true"></div>`;
+    }
     const room = this._currentRoom();
     const sensor = room?.sensors?.[this._selectedMetric];
     const attrs = this._entity(room?.climate)?.attributes || {};
@@ -1623,7 +1636,8 @@ class LokioClimateCard extends HTMLElement {
       this._history.length < 2 && this._historyLoading, Math.floor(Date.now() / 60000)];
     const cached = this._graphCache;
     if (cached && key.every((part, i) => Object.is(part, cached.key[i]))) return cached.html;
-    const html = this._graphSvg(color);
+    const computed = this._graphSvg(color);
+    const html = this._config.graph.renderer === "hidden" ? `<div class="graph-diagnostic-hidden" aria-hidden="true"></div>` : computed;
     this._graphCache = { key, html };
     return html;
   }
@@ -1634,6 +1648,43 @@ class LokioClimateCard extends HTMLElement {
 
   _setAttr(el, name, value) {
     if (el && el.getAttribute(name) !== value) el.setAttribute(name, value);
+  }
+
+  _canvasShell() {
+    return `<canvas class="graph-canvas" width="1280" height="248" role="img" aria-label="График"></canvas><div class="graph-overlay"></div>`;
+  }
+
+  _patchGraphNodes(parent, desired) {
+    // Reconcile labels in place; only add/remove nodes when their structure changes.
+    for (let i = 0; i < desired.childNodes.length; i++) {
+      const next = desired.childNodes[i];
+      let current = parent.childNodes[i];
+      if (!current || current.nodeType !== next.nodeType || current.nodeName !== next.nodeName) {
+        const copy = next.cloneNode(true);
+        if (current) parent.replaceChild(copy, current);
+        else parent.appendChild(copy);
+        continue;
+      }
+      if (current.nodeType === 3) {
+        if (current.nodeValue !== next.nodeValue) current.nodeValue = next.nodeValue;
+      } else if (current.nodeType === 1) {
+        for (const attr of Array.from(current.attributes)) {
+          if (!next.hasAttribute(attr.name)) current.removeAttribute(attr.name);
+        }
+        for (const attr of Array.from(next.attributes)) this._setAttr(current, attr.name, attr.value);
+        this._patchGraphNodes(current, next);
+      }
+    }
+    while (parent.childNodes.length > desired.childNodes.length) parent.removeChild(parent.lastChild);
+  }
+
+  _updateCanvasOverlay(markup) {
+    const overlay = this.shadowRoot.querySelector(".graph-overlay");
+    if (!overlay) return;
+    const template = document.createElement("template");
+    template.innerHTML = markup;
+    template.content.querySelector("canvas")?.remove();
+    this._patchGraphNodes(overlay, template.content);
   }
 
   _patchView(room, mode, action, preset, target, difference, accent, graphColor) {
@@ -1674,7 +1725,8 @@ class LokioClimateCard extends HTMLElement {
     });
     const markup = this._graphMarkup(graphColor);
     if (markup !== this._renderedGraph) {
-      root.querySelector(".graph").innerHTML = markup;
+      if (this._config.graph.renderer === "canvas") this._updateCanvasOverlay(markup);
+      else root.querySelector(".graph").innerHTML = markup;
       this._renderedGraph = markup;
     }
     this._drawCanvasGraph();
@@ -1763,7 +1815,7 @@ class LokioClimateCard extends HTMLElement {
 
           <div class="devices device-count-${deviceDefs.length}">${devices}</div>
           <div class="sensors">${sensorsHtml}</div>
-          <div class="graph">${this._renderedGraph}</div>
+          <div class="graph${this._config.graph.renderer !== "svg" ? " graph-fixed" : ""}">${this._config.graph.renderer === "canvas" ? this._canvasShell() : this._renderedGraph}</div>
 
           ${targetVisible ? `
             <div class="target">
@@ -1779,6 +1831,7 @@ class LokioClimateCard extends HTMLElement {
       ${roomButtons}
     `;
 
+    if (this._config.graph.renderer === "canvas") this._updateCanvasOverlay(this._renderedGraph);
     this._drawCanvasGraph();
     this.shadowRoot.querySelectorAll("[data-room]").forEach((el) => {
       el.onclick = () => this._selectRoom(el.dataset.room);
@@ -1865,6 +1918,8 @@ class LokioClimateCard extends HTMLElement {
       .sensor.active ha-icon { color:var(--sensor-color); }
       .sensor span { font-size:14px; line-height:24px; color:var(--lokio-climate-text-color, var(--primary-text-color)); pointer-events:none; }
       .graph { grid-area:graph; align-self:start; position:relative; z-index:1; transform:translateY(-32px); min-width:0; height:155px; overflow:visible; }
+      .graph-fixed { min-height:155px; max-height:155px; }
+      .graph-overlay, .graph-diagnostic-hidden { position:absolute; inset:0; pointer-events:none; }
       .graph-extrema { position:absolute; left:0; right:30px; top:18px; height:30px; display:flex; justify-content:space-between; align-items:flex-start; padding:0; pointer-events:none; z-index:2; }
       .extrema-block { display:flex; flex-direction:column; gap:0; color:var(--lokio-button-card-state-color, var(--secondary-text-color)); font-family:inherit; font-size:8px; font-weight:400; line-height:10px; opacity:.9; }
       .max-block { align-items:flex-end; text-align:right; }

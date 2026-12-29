@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.7-beta.3
+
+- Add disabled renderer for diagnostics without history requests, graph calculations or refresh timer.
+- Expose registered component version via static getter.
+- Retain SVG default and existing hidden/canvas modes.
+
+## 0.4.7-beta.2
+
+- Keep Canvas mounted during history updates and patch graph labels in place.
+- Add hidden renderer diagnostic: compute history and graph data without painting or changing graph DOM.
+- Fix graph container height in diagnostic modes; SVG default unchanged.
+
 ## 0.4.7-beta.1
 
 - Add opt-in `graph.renderer: canvas` for diagnosing Android WebView SVG rendering artifacts.

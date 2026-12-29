@@ -641,3 +641,35 @@ test("unknown graph renderer falls back to SVG", () => {
   h.card.setConfig({ ...h.config, graph: { ...h.config.graph, renderer: "canvas" } });
   assert.equal(h.card._config.graph.renderer, "canvas");
 });
+
+test("hidden mode computes graph data but returns constant placeholder", async () => {
+  const h = setup();
+  await tick();
+  h.card.setConfig({ ...h.config, graph: { ...h.config.graph, renderer: "hidden" } });
+  await tick();
+  assert.equal(h.card._config.graph.renderer, "hidden");
+  const markup = h.card._graphMarkup("#fff");
+  assert.match(markup, /graph-diagnostic-hidden/);
+  assert.doesNotMatch(markup, /<canvas|<svg|graph-time-axis/);
+  assert.ok(h.card._canvasGraphData?.line);
+  assert.equal(h.card._graphMarkup("#000"), markup);
+});
+
+test("beta.3 disabled mode skips history, timer and graph computation", async () => {
+  const h = setup();
+  await tick();
+  const count = h.requests.length;
+  const intervals = h.intervals();
+  h.card.setConfig({ ...h.config, graph: { ...h.config.graph, renderer: "disabled" } });
+  h.card.hass = h.hass();
+  h.card.connectedCallback();
+  h.card._graphSvg = () => { throw Error("graph computation must not run"); };
+  await tick();
+  assert.equal(h.card.constructor.version, "0.4.7-beta.3");
+  assert.equal(h.card._config.graph.renderer, "disabled");
+  assert.equal(h.requests.length, count);
+  assert.equal(h.intervals(), intervals);
+  assert.equal(h.card._refreshTimer, null);
+  assert.equal(h.card._historyCache.size, 0);
+  assert.match(h.card._graphMarkup("#fff"), /graph-diagnostic-hidden/);
+});

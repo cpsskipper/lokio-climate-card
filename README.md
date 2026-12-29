@@ -2,7 +2,7 @@
 
 Standalone multi-room climate card for Home Assistant dashboards.
 
-**Current development version: 0.4.7-beta.1**
+**Current development version: 0.4.7-beta.3**
 
 Lokio Climate Card combines room selection, climate state, temperature/humidity/CO₂ sensors, target-temperature controls, device status and a Recorder history graph in one custom card. Selected room and graph metric are stored locally in the browser, so no helper entities or synchronization automation are required.
 
@@ -394,3 +394,11 @@ MIT. See [`LICENSE`](LICENSE).
 ## Activity shading
 
 When `graph.activity.enabled: true`, climate activity is determined primarily from the climate entity state (`hvac_mode`). This avoids false gaps caused by short `hvac_action: idle` periods between heater/compressor cycles. For `auto` and `heat_cool`, `hvac_action` is used only to select the activity color; it is not treated as an on/off signal.
+
+### Beta 2 diagnostic modes
+
+`graph.renderer: canvas` retains the canvas element across history updates and patches labels in place. `graph.renderer: hidden` computes history, paths and activity data but mounts only a constant empty graph placeholder, without drawing or updating graph labels. Both modes retain the 155px graph container. SVG remains the default. Test hidden first, then canvas, keeping the dashboard unchanged. Android results are not yet verified.
+
+### Beta.3 diagnostic
+
+`graph.renderer: disabled` skips history requests, graph calculations and the graph refresh timer while retaining the card layout. `hidden` still processes history. Verify the registered build in the browser console with `customElements.get("lokio-climate-card").version` (expected `0.4.7-beta.3`). SVG remains the default.

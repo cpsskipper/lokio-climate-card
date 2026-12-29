@@ -1,0 +1,10 @@
+type: custom:lokio-climate-card
+graph:
+  renderer: disabled
+  hours_to_show: 1
+rooms:
+  - id: living_room
+    name: Living room
+    climate: climate.living_room
+    sensors:
+      temperature: sensor.living_room_temperature

@@ -46,7 +46,7 @@ graph:
 
 | Option | Description |
 | --- | --- |
-| `renderer` | `svg` (default) or experimental `canvas`. Canvas draws natively without SVG masks; edge fading is omitted in the beta. |
+| `renderer` | `svg` (default) or experimental `canvas` / `hidden` / `disabled`. Disabled skips history requests, graph calculations and the refresh timer. Hidden computes graph data without drawing or updating labels; canvas retains its DOM element across history updates. Canvas draws natively without SVG masks; edge fading is omitted in the beta. |
 | `hours_to_show` | Rolling history window in hours ending at the current time, shared by all metrics; confirmed unchanged values extend to the present |
 | `points` | Optional maximum number of source points; `null` keeps all available points |
 | `smoothing` | Shape-preserving PCHIP smoothing from `0` (linear) to `1` (full); no time reversal or overshoot |
