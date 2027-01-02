@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.7
+
+- Add optional underfloor heating devices (switch/climate) beside the radiator, with configurable MDI icon and optional current temperature beneath it. Device taps open Home Assistant More Info.
+- Add a dedicated floor-temperature sensor metric with the existing graph and long-press behavior. Prefer an explicit numeric sensor; otherwise use the floor climate entity’s current_temperature attribute, including historical attribute changes.
+- Add optional floor-only activity shading, clipped below the floor temperature line. Other device overlays and the main thermostat setpoint are excluded from this metric.
+- Keep existing rooms and graphs unchanged, load floor history on demand, and wrap the sensor row on narrow cards with floor temperature.
+- Add regression tests and configuration examples.
+
 ## 0.4.6
 
 - Replace Catmull–Rom with time-aware, shape-preserving PCHIP interpolation to prevent loops and artificial extrema on irregular sensor histories.

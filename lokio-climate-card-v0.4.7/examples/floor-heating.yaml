@@ -1,0 +1,52 @@
+# Dedicated underfloor heating example (v0.4.7).
+# Replace these example entity IDs with your own.
+type: custom:lokio-climate-card
+storage_key: floor_climate
+reset_metric_on_room_change: false
+graph:
+  hours_to_show: 24
+  points: null
+  smoothing: 0.15
+  time_labels: 5
+  line_width: 1
+  show_extrema: true
+  vertical_axis:
+    show: true
+  activity:
+    enabled: true
+    floor_heating:
+      enabled: true
+      opacity: 0.20
+      color: "#ff9d45"
+
+rooms:
+  - id: living_room
+    name: Living room
+    climate: climate.living_room
+    sensors:
+      temperature: sensor.living_room_temperature
+      humidity: sensor.living_room_humidity
+      co2: sensor.living_room_co2
+    radiator: switch.living_room_radiator
+    floor_heating: climate.living_room_floor
+    floor_heating_icon: mdi:heating-coil
+    # Prefer the real floor sensor if the climate measures room air.
+    floor_heating_temperature_sensor: sensor.living_room_floor_temperature
+    floor_heating_temperature_visible: true
+
+  - id: bedroom
+    name: Bedroom
+    climate: climate.bedroom
+    sensors:
+      temperature: sensor.bedroom_temperature
+      humidity: sensor.bedroom_humidity
+      # Equivalent extended syntax for the floor temperature metric.
+      floor_temperature:
+        entity: sensor.bedroom_floor_temperature
+        icon: mdi:heating-coil
+        color: "#ff9d45"
+        precision: 1
+    floor_heating: switch.bedroom_floor
+    floor_heating_icon: mdi:heating-coil
+    # Hide the small value under the button, keep the separate sensor.
+    floor_heating_temperature_visible: false

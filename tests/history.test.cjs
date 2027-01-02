@@ -596,3 +596,225 @@ for (const smoothing of [0, 0.1, 0.5, 0.8, 1]) {
     }
   });
 }
+
+async function setupFloor({ climate = false, explicit = true, activity = true, visible = true, floorActivity = true } = {}) {
+  const h = setup(activity);
+  await tick();
+  const floor = climate ? "climate.floor" : "switch.floor";
+  const floorSensor = "sensor.floor";
+  const t = h.now();
+  h.config.rooms[0].floor_heating = floor;
+  h.config.rooms[0].floor_heating_icon = "mdi:heating-coil";
+  h.config.rooms[0].floor_heating_temperature_visible = visible;
+  if (explicit) h.config.rooms[0].floor_heating_temperature_sensor = floorSensor;
+  h.config.graph.hours_to_show = 1;
+  h.config.graph.activity.floor_heating = { enabled: floorActivity, opacity: 0.25, color: "#cc5500" };
+  h.db[floorSensor] = [
+    state(25, t - 60 * MIN, { unit_of_measurement: "°C" }),
+    state(26, t - 30 * MIN, { unit_of_measurement: "°C" }),
+    state(27, t - MIN, { unit_of_measurement: "°C" }),
+  ];
+  h.db[floor] = climate ? [
+    state("off", t - 60 * MIN, { current_temperature: 25, temperature: 29, hvac_action: "off" }),
+    state("heat", t - 45 * MIN, { current_temperature: 25.5, temperature: 29, hvac_action: "heating" }),
+    state("heat", t - 35 * MIN, { current_temperature: 26, temperature: 29, hvac_action: "idle" }),
+    state("off", t - 15 * MIN, { current_temperature: 27, temperature: 29, hvac_action: "off" }),
+  ] : [
+    state("off", t - 60 * MIN),
+    state("on", t - 45 * MIN),
+    state("off", t - 15 * MIN),
+  ];
+  h.states[floor] = h.db[floor].at(-1);
+  h.states[floorSensor] = h.db[floorSensor].at(-1);
+  h.card.setConfig(h.config);
+  h.card.hass = h.hass();
+  await tick();
+  h.requests.length = 0;
+  return { ...h, floor, floorSensor };
+}
+
+test("floor switch: dedicated metric, correctly timed fill, no room setpoint or other device shading", async () => {
+  const h = await setupFloor();
+  const room = h.card._currentRoom();
+  assert.equal(room.sensors.floor_temperature.entity, h.floorSensor);
+  assert.equal(h.card._floorButtonTemperature(room), "27.0 °C");
+  assert.equal(h.card._deviceColor(room, "floor_heating"), "#9aa0a6");
+  assert.equal(h.card._deviceIcon(room, "floor_heating"), "mdi:heating-coil");
+  assert.equal(h.card._historyCache.has("state:" + h.floor), false);
+  h.card._selectMetric("floor_temperature");
+  await tick();
+  assert.equal(h.card._history.at(-1).v, 27);
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.requests.find(r => r.id === h.floor).attrs, false);
+  const rects = h.card._activityRects(h.now() - 60 * MIN, h.now(), 640, 124);
+  assert.equal((rects.match(/<rect /g) || []).length, 1);
+  assert.match(rects, /x="160\.00" y="0" width="320\.00".*fill="#cc5500" fill-opacity="0\.250"/);
+  const graph = h.card._graphSvg("#ff9d45");
+  assert.match(graph, /clip-path="url\(#lokio-graph-area-clip\)"/);
+  assert.match(graph, /fill="none" stroke="#ff9d45"/);
+  assert.doesNotMatch(graph, /target-temperature-line|fill="url\(#lokio-fill\)"/);
+  // Current floor device state and metric change independently of the air sensor.
+  h.advance(MIN);
+  h.states[h.floor] = state("on", h.now());
+  h.states[h.floorSensor] = state(27.5, h.now(), { unit_of_measurement: "°C" });
+  h.card.hass = h.hass();
+  assert.equal(h.card._deviceColor(room, "floor_heating"), "#ff9d45");
+  assert.equal(h.card._floorButtonTemperature(room), "27.5 °C");
+  assert.match(h.card._activityRects(h.now() - 60 * MIN, h.now() + MIN, 640, 124), /#cc5500/);
+  h.card._selectMetric("temperature");
+  assert.doesNotMatch(h.card._graphSvg("#ff9d45"), /#cc5500/);
+  assert.match(h.card._graphSvg("#ff9d45"), /target-temperature-line/);
+  h.card._selectMetric("floor_temperature");
+  assert.equal(h.card._history.at(-1).v, 27.5);
+  assert.equal(h.requests.length, 2);
+  h.card._selectRoom("two");
+  assert.equal(h.card._selectedMetric, "temperature");
+  assert.equal(h.card._currentRoom().sensors.floor_temperature, undefined);
+});
+
+test("climate floor fallback reads current_temperature not setpoint, idle does not interrupt active mode", async () => {
+  const h = await setupFloor({ climate: true, explicit: false });
+  const room = h.card._currentRoom();
+  assert.equal(room.sensors.floor_temperature.entity, h.floor);
+  assert.equal(room.sensors.floor_temperature.attribute, "current_temperature");
+  assert.equal(h.card._floorButtonTemperature(room), "27.0 °C");
+  h.card._selectMetric("floor_temperature");
+  await tick();
+  assert.ok(h.requests.every(r => r.id === h.floor && r.attrs));
+  assert.deepEqual(Array.from(h.card._history, r => r.v), [25, 25.5, 26, 27]);
+  const rects = h.card._activityRects(h.now() - 60 * MIN, h.now(), 640, 124);
+  assert.equal((rects.match(/<rect /g) || []).length, 1);
+  assert.match(rects, /x="160\.00" y="0" width="320\.00"/);
+  h.advance(MIN);
+  h.states[h.floor] = state("heat", h.now(), { current_temperature: 27.8, temperature: 31, hvac_action: "idle" });
+  h.card.hass = h.hass();
+  assert.equal(h.card._history.at(-1).v, 27.8);
+  assert.equal(h.card._floorButtonTemperature(room), "27.8 °C");
+  assert.equal(h.card._deviceColor(room, "floor_heating"), "#ff9d45");
+  h.advance(MIN);
+  h.states[h.floor] = state("heat", h.now(), { current_temperature: 27.8, temperature: 32, hvac_action: "idle" });
+  h.card.hass = h.hass();
+  assert.equal(h.card._history.at(-1).v, 27.8);
+  assert.equal(h.card._history.at(-1).t, h.now() - MIN);
+  h.states[h.floor] = state("unavailable", h.now(), { current_temperature: 27.8 });
+  h.card.hass = h.hass();
+  assert.equal(h.card._floorButtonTemperature(room), "—");
+  assert.equal(h.card._deviceColor(room, "floor_heating"), "#9aa0a6");
+});
+
+test("explicit sensor takes precedence over climate current_temperature; disabled shading makes no device request", async () => {
+  const h = await setupFloor({ climate: true, activity: false });
+  h.card._selectMetric("floor_temperature");
+  await tick();
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.requests[0].id, h.floorSensor);
+  assert.equal(h.card._history.at(-1).v, 27);
+  assert.match(h.card._graphSvg("#ff9d45"), /fill="url\(#lokio-fill\)"/);
+  assert.doesNotMatch(h.card._graphSvg("#ff9d45"), /class="activity-layer"/);
+});
+
+test("floor-specific shading option suppresses only floor overlay", async () => {
+  const h = await setupFloor({ floorActivity: false });
+  h.card._selectMetric("floor_temperature");
+  await tick();
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.requests[0].id, h.floorSensor);
+  assert.doesNotMatch(h.card._graphSvg("#ff9d45"), /class="activity-layer"/);
+  h.card._selectMetric("temperature");
+  assert.match(h.card._graphSvg("#ff9d45"), /class="activity-layer"/);
+});
+
+test("floor button opens More Info; sensor tap selects floor history and live updates retain DOM", async () => {
+  const h = await setupFloor();
+  class Node {
+    constructor(dataset = {}) {
+      this.dataset = dataset;
+      this.children = new Map();
+      this.attributes = new Map();
+      this.textContent = "";
+      this.htmlWrites = 0;
+      this.classList = { toggle() {} };
+    }
+    set innerHTML(html) { this.html = html; this.htmlWrites++; }
+    get innerHTML() { return this.html || ""; }
+    querySelector(selector) {
+      if (!this.children.has(selector)) this.children.set(selector, new Node());
+      return this.children.get(selector);
+    }
+    setAttribute(name, val) { this.attributes.set(name, val); }
+    getAttribute(name) { return this.attributes.get(name); }
+  }
+  const dom = new Node();
+  const device = new Node({ deviceKind: "floor_heating", deviceEntity: h.floor });
+  const sensor = new Node({ metric: "floor_temperature", entity: h.floorSensor });
+  dom.querySelectorAll = selector => ({
+    ".sensor": [sensor],
+    "[data-device-kind]": [device],
+    "[data-device-entity]": [device],
+  })[selector] || [];
+  dom.getElementById = () => dom.querySelector("#header");
+  h.card.shadowRoot = dom;
+  const opened = [];
+  h.card._fireMoreInfo = entity => opened.push(entity);
+  h.card._render();
+  assert.match(dom.innerHTML, /data-device-kind="floor_heating"/);
+  assert.match(dom.innerHTML, /class="floor-device-temperature">27\.0 °C/);
+  assert.match(dom.innerHTML, /data-metric="floor_temperature"/);
+  device.onclick();
+  assert.deepEqual(opened, [h.floor]);
+  sensor.onpointerdown({ button: 0, pointerId: 1, clientX: 0, clientY: 0 });
+  sensor.onpointerup({ pointerId: 1 });
+  await tick();
+  assert.equal(h.card._selectedMetric, "floor_temperature");
+  h.advance(MIN);
+  h.states[h.floorSensor] = state(28, h.now(), { unit_of_measurement: "°C" });
+  h.card.hass = h.hass();
+  h.card._render();
+  assert.equal(dom.htmlWrites, 1);
+  assert.equal(device.querySelector(".floor-device-temperature").textContent, "28.0 °C");
+  assert.equal(sensor.querySelector("span").textContent, "28.0 °C");
+  h.config.rooms[0].floor_heating_temperature_visible = false;
+  h.card.setConfig(h.config);
+  h.card._render();
+  assert.doesNotMatch(dom.innerHTML, /<span class="floor-device-temperature">/);
+  assert.match(dom.innerHTML, /data-metric="floor_temperature"/);
+  assert.match(dom.innerHTML, /data-device-kind="floor_heating"/);
+});
+
+test("switch without a configured temperature source shows the device only", async () => {
+  const h = await setupFloor({ explicit: false });
+  assert.equal(h.card._currentRoom().sensors.floor_temperature, undefined);
+  assert.equal(h.card._floorButtonTemperature(h.card._currentRoom()), "—");
+  assert.equal(h.card._deviceIcon(h.card._currentRoom(), "floor_heating"), "mdi:heating-coil");
+});
+
+test("extended floor sensor syntax supplies custom icon, precision and measured sensor", async () => {
+  const h = await setupFloor({ explicit: false, visible: false });
+  h.config.rooms[0].sensors.floor_temperature = {
+    entity: h.floorSensor, icon: "mdi:thermometer", precision: 2, color: "#ffaa00",
+  };
+  h.card.setConfig(h.config);
+  h.card.hass = h.hass();
+  const room = h.card._currentRoom();
+  assert.equal(room.sensors.floor_temperature.icon, "mdi:thermometer");
+  assert.equal(room.sensors.floor_temperature.color, "#ffaa00");
+  assert.equal(h.card._floorButtonTemperature(room), "27.00 °C");
+  h.card._selectMetric("floor_temperature");
+  await tick();
+  assert.equal(h.card._history.at(-1).v, 27);
+  assert.equal(room.floor_heating_temperature_visible, false);
+});
+
+test("climate floor remains OFF after an unavailable snapshot carrying stale heating action", async () => {
+  const h = await setupFloor({ climate: true });
+  h.card._selectMetric("floor_temperature");
+  await tick();
+  h.advance(MIN);
+  h.states[h.floor] = state("unavailable", h.now(), { hvac_action: "heating" });
+  h.card.hass = h.hass();
+  h.advance(MIN);
+  const rects = h.card._activityRects(h.now() - 60 * MIN, h.now(), 640, 124);
+  assert.equal((rects.match(/<rect /g) || []).length, 1);
+  // One old heating period, not an additional interval at the right edge.
+  assert.match(rects, /width="320\.00"/);
+});

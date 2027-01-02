@@ -2,7 +2,7 @@
 
 Standalone multi-room climate card for Home Assistant dashboards.
 
-**Current version: 0.4.6**
+**Current version: 0.4.7**
 
 Lokio Climate Card combines room selection, climate state, temperature/humidity/CO₂ sensors, target-temperature controls, device status and a Recorder history graph in one custom card. Selected room and graph metric are stored locally in the browser, so no helper entities or synchronization automation are required.
 
@@ -11,12 +11,12 @@ Lokio Climate Card combines room selection, climate state, temperature/humidity/
 - multiple rooms in one card;
 - room selector automatically hidden when only one room is configured;
 - browser-local selected room and graph metric;
-- temperature, humidity and CO₂ sensors, plus custom sensor definitions;
+- temperature, humidity, CO₂ and optional floor-temperature sensors, plus custom sensor definitions;
 - tap a sensor to switch the graph, hold for Home Assistant `more-info`;
 - built-in Recorder history graph with Min/Max, smoothing and time labels;
-- optional Home Assistant-style graph activity shading for AC, radiator and HRV operation (`switch` or `climate`);
+- optional Home Assistant-style graph activity shading for AC, radiator and HRV, plus dedicated underfloor heating shading on the floor-temperature graph (`switch` or `climate`);
 - target-temperature controls, optionally hidden per room;
-- separate AC, radiator and HRV/ventilation device indicators;
+- separate AC, radiator, underfloor heating and HRV/ventilation device indicators;
 - fixed or state-dependent MDI icons and colors;
 - lazy in-memory history cache, shared entity requests and incremental Recorder refreshes;
 - no `input_select` helpers required;
@@ -126,6 +126,10 @@ graph:
     radiator:
       enabled: true
       opacity: 0.12
+    floor_heating:
+      enabled: true
+      opacity: 0.12
+      color: "#ff9d45"
     hrv:
       enabled: true
       opacity: 0.10
@@ -143,6 +147,39 @@ Activity colors are clipped below the selected sensor line; the ordinary gradien
 While activity mode is enabled, the card draws a metric-aware climate setpoint step line. On the temperature graph it uses the room climate entity's `temperature` attribute. On the humidity graph it uses the `humidity` attribute only when that attribute is exposed by the climate entity. No setpoint line is drawn on CO2 or other sensor graphs. The line is enabled by default inside activity mode and uses green (`#66bb6a`) by default. Configure it with `activity.target_temperature.enabled`, `color`, `line_width`, and `opacity`.
 
 Optional AC colors are `on_color`, `cooling_color`, `heating_color`, `drying_color` and `fan_color`. `on_color` is used when `ac` is a switch. `activity.radiator.color` is used for both switch `on` intervals and climate `heating` intervals. HRV colors can be customized with `on_color`, `fan_color`, `cooling_color` and `heating_color`.
+
+## Underfloor heating (v0.4.7)
+
+See also [examples/floor-heating.yaml](examples/floor-heating.yaml) for a complete two-room example.
+
+Add these options to an existing room:
+
+```yaml
+floor_heating: climate.living_room_floor
+floor_heating_icon: mdi:heating-coil
+floor_heating_temperature_sensor: sensor.living_room_floor_temperature
+floor_heating_temperature_visible: true
+```
+
+- `floor_heating` accepts a `switch.*` or `climate.*` entity. The device button appears next to the radiator, orange when on and grey when off; tap it to open the device's More Info dialog.
+- `floor_heating_icon` overrides the default MDI icon.
+- `floor_heating_temperature_sensor` is the preferred source for the real floor temperature. If omitted with a climate device, its `current_temperature` attribute is used instead (check that your thermostat exposes floor temperature rather than room air temperature). A switch without a temperature source displays only the device button.
+- `floor_heating_temperature_visible: false` hides the small temperature under the device button only. The dedicated floor-temperature sensor remains visible in the sensor row. Tap the sensor or its icon to select the floor history graph; hold to open its source entity. The optional fourth sensor can wrap to a second row on narrow cards.
+- To customize the floor sensor's own icon, graph color or precision, use `sensors.floor_temperature` in the same room, with the regular extended sensor syntax. If both temperature entity settings are provided, `floor_heating_temperature_sensor` takes precedence for the source.
+
+To shade periods of underfloor heating on its graph, enable activity mode:
+
+```yaml
+graph:
+  activity:
+    enabled: true
+    floor_heating:
+      enabled: true
+      opacity: 0.20
+      color: "#ff9d45"
+```
+
+Only floor-heating intervals are shaded on the floor-temperature graph, below the temperature line. AC, radiator and HRV activity and the main room setpoint are not displayed on this graph. The floor overlay follows switch `on` or climate `heat`, `auto`, `heat_cool` modes; an explicit `off` ends activity, but `hvac_action: idle` does not. This represents enabled mode, not necessarily actual electrical consumption. Floor history is loaded only when its graph is selected; rooms without floor configuration work as before. Global `activity.enabled: false` restores the ordinary gradient fill and disables activity requests.
 
 ## Full room example
 
@@ -232,7 +269,7 @@ Fixed `ac_icon`/`ac_color` values take priority over the state maps. Radiator an
 
 ## Complete example
 
-The following example enables the time axis, vertical axis, activity shading, target setpoint line, and all three device types. It also demonstrates `climate` entities for AC/radiator/HRV as well as `switch` entities.
+The following example enables the time axis, vertical axis, activity shading, target setpoint line, and all four device types, with both `climate` and `switch` entities.
 
 ```yaml
 type: custom:lokio-climate-card
@@ -249,8 +286,8 @@ graph:
   show_extrema: true
   vertical_axis:
     show: true
-    min: 18
-    max: 28
+    min: null
+    max: null
   activity:
     enabled: true
     target_temperature:
@@ -264,6 +301,10 @@ graph:
     radiator:
       enabled: true
       opacity: 0.12
+    floor_heating:
+      enabled: true
+      opacity: 0.12
+      color: "#ff9d45"
     hrv:
       enabled: true
       opacity: 0.12
@@ -280,6 +321,10 @@ rooms:
     ac_icon: mdi:snowflake
     radiator: switch.living_room_radiator
     radiator_icon: mdi:radiator
+    floor_heating: climate.living_room_floor
+    floor_heating_icon: mdi:heating-coil
+    floor_heating_temperature_sensor: sensor.living_room_floor_temperature
+    floor_heating_temperature_visible: true
     hrv: switch.living_room_hrv
     hrv_icon: mdi:fan
     reason: input_text.living_room_climate_reason
@@ -293,6 +338,9 @@ rooms:
       humidity: sensor.bedroom_humidity
     ac: climate.bedroom_ac
     radiator: climate.bedroom_radiator
+    floor_heating: switch.bedroom_floor
+    floor_heating_temperature_sensor: sensor.bedroom_floor_temperature
+    floor_heating_temperature_visible: false
     target_temperature_visible: true
 
   - id: ventilation
@@ -324,7 +372,7 @@ storage_key: first_floor
 - header hold → `more-info` for `reason`, when configured;
 - sensor tap → select that metric for the graph;
 - sensor hold → sensor `more-info`;
-- AC/radiator/HRV tap → device `more-info`;
+- AC/radiator/floor heating/HRV tap → device `more-info`;
 - target arrows → change the target temperature by 0.5 °C.
 
 Sensor controls use their normal visual touch area and are kept above the graph layer so the graph cannot intercept sensor taps.
@@ -352,6 +400,7 @@ lokio-climate-card/
 │   └── INSTALLATION.md
 ├── examples/
 │   ├── custom-icons.yaml
+│   ├── floor-heating.yaml
 │   ├── full-example.yaml
 │   └── one-room.yaml
 ├── tests/
