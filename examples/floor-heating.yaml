@@ -1,4 +1,4 @@
-# Dedicated underfloor heating example (v0.4.8-beta.1).
+# Dedicated underfloor heating example (v1.0.0).
 # Replace these example entity IDs with your own.
 type: custom:lokio-climate-card
 storage_key: floor_climate

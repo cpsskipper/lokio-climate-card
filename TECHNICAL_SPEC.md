@@ -1,6 +1,14 @@
-# Lokio Climate Card — v0.4.8-beta.2
+# Lokio Climate Card — v1.0.0
 
 See [configuration](docs/CONFIGURATION.md) for all settings.
+
+## Responsive time labels (v1.0.0)
+
+- Base: main commit `c13ad47b688cda36eef77af5733cfab2c553c99f` (0.4.8-beta.2).
+- Time labels retain their original timestamps. The first label's preferred inset is constrained by actual rendered widths of neighboring labels, with a 4 CSS-pixel minimum gap.
+- If necessary, intermediate labels are hidden; they can be restored by ResizeObserver as width increases. Canvas and SVG use the same label layout.
+- Recalculate on changed graph overlay, resize and reconnect; no additional Recorder history requests. No changes to graph geometry or the rolling timeline.
+- 52 automated tests pass. Actual Home Assistant phone/WebView layout still requires device testing.
 
 ## Previous merge sources (v0.4.8-beta.1)
 

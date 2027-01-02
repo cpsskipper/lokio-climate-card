@@ -1,11 +1,11 @@
 /*
  * Lokio Climate Card
  * Standalone Lovelace climate dashboard card for Home Assistant.
- * v0.4.8-beta.2
+ * v1.0.0
  */
 
 const CARD_TAG = "lokio-climate-card";
-const VERSION = "0.4.8-beta.2";
+const VERSION = "1.0.0";
 
 const MODE_LABELS = {
   cool: "Охлаждение",
@@ -187,6 +187,7 @@ class LokioClimateCard extends HTMLElement {
   }
 
   connectedCallback() {
+    this._layoutTimeAxis();
     this._startRefreshTimer();
     this._refreshSelected();
     this._queueRender();
@@ -195,6 +196,8 @@ class LokioClimateCard extends HTMLElement {
   disconnectedCallback() {
     this._canvasResizeObserver?.disconnect();
     this._observedCanvas = null;
+    this._timeAxisResizeObserver?.disconnect();
+    this._observedTimeAxis = null;
     clearInterval(this._refreshTimer);
     this._refreshTimer = null;
     clearTimeout(this._holdTimer);
@@ -1375,6 +1378,88 @@ class LokioClimateCard extends HTMLElement {
     });
   }
 
+  _timeLabelLayout(ticks, width, hasYAxis) {
+    // All coordinates are CSS pixels, in the time axis's own coordinate
+    // system. Keep timestamps unchanged; only position or hide their labels.
+    const positions = ticks.map(() => null);
+    if (!Number.isFinite(width) || width <= 0 || !ticks.length) return positions;
+    const inset = 3;
+    const gap = 4;
+    const items = ticks.map((tick, index) => {
+      const half = Math.max(1, Number(tick.width) || 26) / 2;
+      const ratio = Math.max(0, Math.min(1, Number(tick.ratio) || 0));
+      const edge = half + inset;
+      return { index, half, ratio, x: Math.max(edge, Math.min(width - edge, ratio * width)) };
+    }).filter(item => item.half * 2 + inset * 2 <= width);
+    if (!items.length) return positions;
+
+    const fits = (a, b) => b.x - a.x >= a.half + b.half + gap;
+    const first = items[0], last = items[items.length - 1];
+    if (items.length === 1 || !fits(first, last)) {
+      // Only a single readable time fits: keep the actual central tick.
+      const middle = items.reduce((best, item) =>
+        Math.abs(item.ratio - 0.5) < Math.abs(best.ratio - 0.5) ? item : best, first);
+      positions[middle.index] = width / 2;
+      return positions;
+    }
+
+    // Retain both ends when possible. Keep interior labels at their
+    // real tick positions, skipping only labels that would overlap.
+    const chosen = [first];
+    for (let i = 1; i < items.length - 1; i++) {
+      const item = items[i];
+      if (fits(chosen[chosen.length - 1], item) && fits(item, last)) chosen.push(item);
+    }
+    chosen.push(last);
+
+    // Keep the familiar rightward inset on the first label next to the
+    // vertical axis only when the following actual tick leaves enough room.
+    // On a phone the previous hard-coded 56px minimum could cover tick #2.
+    const next = chosen[1];
+    const preferred = Math.max(first.x, hasYAxis ? 56 : 18);
+    first.x = Math.min(preferred, next.x - first.half - next.half - gap);
+    for (const item of chosen) positions[item.index] = item.x;
+    return positions;
+  }
+
+  _layoutTimeAxis() {
+    // This runs after the initial render / a changed graph overlay and on
+    // actual axis resizing, never on unrelated HA state updates.
+    const axis = this.shadowRoot?.querySelector?.(".graph-time-axis");
+    if (!axis || typeof axis.querySelectorAll !== "function") {
+      this._timeAxisResizeObserver?.disconnect();
+      this._observedTimeAxis = null;
+      return;
+    }
+    if (this._observedTimeAxis !== axis) {
+      this._timeAxisResizeObserver?.disconnect();
+      if (typeof ResizeObserver !== "undefined") {
+        this._timeAxisResizeObserver = new ResizeObserver(() => this._layoutTimeAxis());
+        this._timeAxisResizeObserver.observe(axis);
+      }
+      this._observedTimeAxis = axis;
+    }
+    const width = axis.clientWidth;
+    if (!width) return;
+    const labels = Array.from(axis.querySelectorAll("span"));
+    const ticks = labels.map(el => ({
+      ratio: parseFloat(el.style.getPropertyValue("--time-x")) / 100,
+      // Visibility:hidden preserves the label's natural width on resize.
+      // Round up and leave a safety pixel so fractional glyphs do not touch.
+      width: Math.ceil(el.offsetWidth || 26) + 1,
+    }));
+    const positions = this._timeLabelLayout(ticks, width, axis.classList.contains("has-y-axis"));
+    labels.forEach((el, i) => {
+      const visible = positions[i] !== null;
+      const visibility = visible ? "visible" : "hidden";
+      if (el.style.visibility !== visibility) el.style.visibility = visibility;
+      if (visible) {
+        const pos = `${positions[i].toFixed(2)}px`;
+        if (el.style.getPropertyValue("--time-position") !== pos) el.style.setProperty("--time-position", pos);
+      }
+    });
+  }
+
   _graphSvg(accent) {
     this._canvasGraphData = null;
     const useCanvas = this._config.graph.renderer !== "svg";
@@ -1879,6 +1964,7 @@ class LokioClimateCard extends HTMLElement {
       if (this._config.graph.renderer === "canvas") this._updateCanvasOverlay(markup);
       else root.querySelector(".graph").innerHTML = markup;
       this._renderedGraph = markup;
+      this._layoutTimeAxis();
     }
     this._drawCanvasGraph();
   }
@@ -1887,6 +1973,7 @@ class LokioClimateCard extends HTMLElement {
     if (!this.shadowRoot || !this._config) return;
     if (!this._hass) {
       this.shadowRoot.innerHTML = `<ha-card><div style="padding:16px">Lokio Climate Card: ожидание Home Assistant…</div></ha-card>`;
+      this._layoutTimeAxis();
       this._renderRoom = null;
       return;
     }
@@ -1989,6 +2076,7 @@ class LokioClimateCard extends HTMLElement {
     `;
 
     if (this._config.graph.renderer === "canvas") this._updateCanvasOverlay(this._renderedGraph);
+    this._layoutTimeAxis();
     this._drawCanvasGraph();
     this.shadowRoot.querySelectorAll("[data-room]").forEach((el) => {
       el.onclick = () => this._selectRoom(el.dataset.room);
@@ -2102,10 +2190,9 @@ class LokioClimateCard extends HTMLElement {
       .graph-y-axis { position:absolute; left:-8px; top:35px; bottom:23px; display:flex; flex-direction:column; justify-content:space-between; align-items:flex-start; pointer-events:none; color:var(--lokio-button-card-state-color, var(--secondary-text-color)); font-size:9px; font-weight:400; line-height:10px; opacity:.82; z-index:3; }
       .graph-y-axis span { white-space:nowrap; }
       .graph-time-axis { position:absolute; left:-8px; right:-12px; bottom:4px; height:10px; display:block; pointer-events:none; color:var(--lokio-button-card-state-color, var(--secondary-text-color)); font-size:9px; font-weight:400; line-height:10px; opacity:.82; z-index:3; }
-      .graph-time-axis span { position:absolute; bottom:0; left:clamp(13px, var(--time-x), calc(100% - 13px)); transform:translateX(-50%); text-align:center; white-space:nowrap; }
-      .graph-time-axis span:first-child { left:clamp(18px, var(--time-x), calc(100% - 13px)); }
-      .graph-time-axis.has-y-axis span:first-child { left:clamp(56px, var(--time-x), calc(100% - 13px)); }
-      .graph-time-axis span:only-child, .graph-time-axis.has-y-axis span:only-child { left:50%; }
+      .graph-time-axis span { position:absolute; bottom:0; left:var(--time-position, clamp(13px, var(--time-x), calc(100% - 13px))); transform:translateX(-50%); text-align:center; white-space:nowrap; }
+      .graph-time-axis span:first-child { left:var(--time-position, clamp(18px, var(--time-x), calc(100% - 13px))); }
+      .graph-time-axis span:only-child { left:var(--time-position, 50%); }
       .graph-empty { height:145px; display:flex; align-items:center; justify-content:center; color:var(--secondary-text-color); font-size:11px; opacity:.7; }
       .target { grid-area:target; transform:translateX(8px); height:145px; align-self:start; display:grid; grid-template-rows:38px 38px 25px 38px; row-gap:2px; justify-items:center; align-items:center; }
       .target-btn { width:57px; height:38px; padding:0; border-radius:12px; background:var(--lokio-climate-control-background, color-mix(in srgb, var(--primary-text-color) 6%, transparent)); border:1px solid var(--lokio-climate-control-border, var(--divider-color)); box-shadow:none; cursor:pointer; display:grid; place-items:center; line-height:0; }

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.0
+
+- Prevent time label collisions on narrow cards by measuring their rendered widths and adapting their positions to the available axis space.
+- Preserve the first-label inset next to the vertical scale when space permits; skip only labels that cannot fit. Restore labels when the card becomes wider.
+- Share the responsive axis between Canvas and SVG without changing history intervals, graph geometry, activity or smoothing.
+- First stable release of the combined Canvas/SVG, floor-heating and full-width header features from 0.4.8-beta.2.
+- Condense README into a description, changelog, commented configuration and parameter table.
+- Add four regression tests for mobile time-label layout, varying widths, resizing and renderer parity.
+
 ## 0.4.8-beta.2
 
 - Give the room header and device indicators a full-width top row, with the indicators right-aligned above the target controls. Preserve separate layout tracks for the room status and devices so they cannot paint over each other.

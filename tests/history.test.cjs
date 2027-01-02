@@ -695,7 +695,7 @@ test("disabled mode skips history, timer and graph computation", async () => {
   h.card.connectedCallback();
   h.card._graphSvg = () => { throw Error("graph computation must not run"); };
   await tick();
-  assert.equal(h.card.constructor.version, "0.4.8-beta.2");
+  assert.equal(h.card.constructor.version, "1.0.0");
   assert.equal(h.card._config.graph.renderer, "disabled");
   assert.equal(h.requests.length, count);
   assert.equal(h.intervals(), intervals);
@@ -1073,4 +1073,89 @@ test("rooms without targets or device entities retain the full-width header and 
   assert.doesNotMatch(markup, /class="target-btn"/);
   assert.match(source, /\.main\.without-target\s*\{[^}]*grid-template-areas:"top" "sensors" "graph";\s*grid-template-columns:minmax\(0,1fr\);/);
   assert.match(source, /\.top\.no-devices \.devices \{ display:none; \}/);
+});
+
+function assertReadableTimePositions(ticks, positions, width) {
+  let prevEnd = -Infinity;
+  positions.forEach((x, i) => {
+    if (x === null) return;
+    const half = ticks[i].width / 2;
+    assert.ok(x - half >= 2.98, "left label fits inside axis");
+    assert.ok(x + half <= width - 2.98, "right label fits inside axis");
+    assert.ok(x - half - prevEnd >= 3.98, "adjacent labels have at least 4 CSS px of space");
+    prevEnd = x + half;
+  });
+}
+
+test("mobile timeline with vertical scale prevents the 14:00 / 20:00 overlap", () => {
+  const { card } = harness();
+  const end = new Date(2027, 0, 2, 13, 30).getTime();
+  const ticks = Array.from(card._timeTicks(end - 24 * 60 * MIN, end, 5), t => ({ ...t, width: 26 }));
+  assert.deepEqual(ticks.map(t => t.label), ["14:00", "20:00", "02:00", "07:00", "13:00"]);
+  const narrowWidth = 250, wideWidth = 600;
+  const narrow = card._timeLabelLayout(ticks, narrowWidth, true);
+  assert.equal(narrow.filter(x => x !== null).length, 5);
+  assert.ok(narrow[0] < 56);
+  assertReadableTimePositions(ticks, narrow, narrowWidth);
+  const wide = card._timeLabelLayout(ticks, wideWidth, true);
+  assert.equal(wide.filter(x => x !== null).length, 5);
+  assert.equal(wide[0], 56);
+  assertReadableTimePositions(ticks, wide, wideWidth);
+  assert.doesNotMatch(source, /\.has-y-axis span:first-child[^}]*56px/);
+});
+
+test("responsive time axis never overlaps with 0–8 requested labels at different widths", () => {
+  const { card } = harness();
+  const end = new Date(2027, 0, 2, 13, 17).getTime();
+  for (const hours of [1, 2, 6, 24, 48, 168]) {
+    for (let count = 0; count <= 8; count++) {
+      const ticks = Array.from(card._timeTicks(end - hours * 60 * MIN, end, count),
+        (t, i) => ({ ...t, width: 23 + i % 3 * 3 }));
+      for (const width of [20, 45, 80, 110, 150, 200, 250, 320, 500, 640]) {
+        for (const yAxis of [false, true]) {
+          const positions = card._timeLabelLayout(ticks, width, yAxis);
+          assert.equal(positions.length, ticks.length);
+          assertReadableTimePositions(ticks, positions, width);
+          if (width >= 640) assert.equal(positions.filter(x => x !== null).length, ticks.length);
+        }
+      }
+    }
+  }
+});
+
+test("time-axis labels recover when resized, retaining their original times and ratios", () => {
+  const { card } = harness();
+  const ticks = Array.from({ length: 8 }, (_, i) => ({ ratio: i / 7, width: 27 }));
+  const labels = ticks.map((t, i) => {
+    const properties = new Map([["--time-x", (100 * t.ratio) + "%"]]);
+    return { textContent: String(i).padStart(2, "0") + ":00", offsetWidth: 26,
+      style: { getPropertyValue: k => properties.get(k), setProperty: (k, v) => properties.set(k, v) } };
+  });
+  const axis = { clientWidth: 150, classList: { contains: () => true }, querySelectorAll: () => labels };
+  card.shadowRoot = { querySelector: () => axis };
+  const initial = labels.map(l => [l.textContent, l.style.getPropertyValue("--time-x")]);
+  card._layoutTimeAxis();
+  assert.ok(labels.some(l => l.style.visibility === "hidden"));
+  assertReadableTimePositions(ticks, labels.map(l => l.style.visibility === "hidden" ? null : parseFloat(l.style.getPropertyValue("--time-position"))), 150);
+  axis.clientWidth = 420;
+  card._layoutTimeAxis();
+  assert.ok(labels.every(l => l.style.visibility === "visible"));
+  assertReadableTimePositions(ticks, labels.map(l => parseFloat(l.style.getPropertyValue("--time-position"))), 420);
+  assert.deepEqual(labels.map(l => [l.textContent, l.style.getPropertyValue("--time-x")]), initial);
+  card.disconnectedCallback();
+  assert.equal(card._observedTimeAxis, null);
+  card.connectedCallback();
+  assert.equal(card._observedTimeAxis, axis);
+});
+
+test("Canvas and SVG expose identical real time ticks for the responsive label layout", async () => {
+  const h = setup(false, "canvas");
+  h.card.setConfig({ ...h.config, graph: { ...h.config.graph, time_labels: 8, vertical_axis: { show: true } } });
+  h.card.hass = h.hass();
+  await tick();
+  const extract = markup => /class="graph-time-axis has-y-axis"[^>]*>(.*?)<\/div>/s.exec(markup)[1];
+  const canvas = extract(h.card._graphSvg("#fff"));
+  h.card._config.graph.renderer = "svg";
+  const svg = extract(h.card._graphSvg("#fff"));
+  assert.equal(canvas, svg);
 });

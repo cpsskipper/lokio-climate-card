@@ -35,6 +35,7 @@ graph:
     radiator:
       enabled: true
       opacity: 0.12
+      color: "#ff9d45"
     floor_heating:
       enabled: true
       opacity: 0.12
@@ -51,11 +52,11 @@ graph:
 
 | Option | Description |
 | --- | --- |
-| `renderer` | `canvas` (default) or `svg` / `hidden` / `disabled`. Disabled skips history requests, graph calculations and the refresh timer. Hidden computes graph data without drawing or updating labels; canvas retains its DOM element across history updates. Canvas uses native gradients and bitmap compositing for edge and bottom fading, CSS-pixel stroke widths and DPR-aware sizing (up to 3). In beta.5, the horizontal fade covers 8.5% of the graph width per side for the metric line and ordinary area fill. The vertical fade, activity shading, target line and legacy SVG are unchanged. |
+| `renderer` | `canvas` (default) or `svg` / `hidden` / `disabled`. Disabled skips history requests, graph calculations and the refresh timer. Hidden computes graph data without drawing or updating labels; canvas retains its DOM element across history updates. Canvas uses native gradients and bitmap compositing for edge and bottom fading, CSS-pixel stroke widths and DPR-aware sizing (up to 3). The horizontal fade covers 8.5% of the graph width per side for the metric line and ordinary area fill. The vertical fade, activity shading, target line and legacy SVG are unchanged. |
 | `hours_to_show` | Rolling history window in hours ending at the current time, shared by all metrics; confirmed unchanged values extend to the present |
 | `points` | Optional maximum number of source points; `null` keeps all available points |
 | `smoothing` | Shape-preserving PCHIP smoothing from `0` (linear) to `1` (full); no time reversal or overshoot |
-| `time_labels` | Maximum number of time labels (0–8); `0` hides the time scale. Short intervals use minute precision; longer intervals use whole local hours where possible. |
+| `time_labels` | Maximum number of time labels (0–8); `0` hides the time scale. Short intervals use minute precision; longer intervals use whole local hours where possible. Labels automatically adapt to measured axis width to prevent overlap; narrow cards can show fewer than requested. |
 | `line_width` | Graph line width |
 | `show_extrema` | Show Min/Max values and times |
 | `vertical_axis.show` | Show the vertical scale labels |
@@ -102,10 +103,10 @@ graph:
     radiator:
       enabled: true
       opacity: 0.12
+      color: "#ff9d45"
     floor_heating:
       enabled: true
       opacity: 0.12
-      color: "#ff9d45"
       color: "#ff9d45"
     hrv:
       enabled: true
@@ -138,6 +139,7 @@ graph:
 | `activity.floor_heating.color` | `#ff9d45` | Floor activity shading color |
 | `activity.hrv.enabled` | `true` | Enables HRV shading when the room has `hrv` configured |
 | `activity.hrv.opacity` | `0.10` | HRV background opacity from `0` to `1` |
+| `activity.hrv.on_color` / `fan_color` / `cooling_color` / `heating_color` | `#66bb6a` / `#4dd0e1` / `#4fc3f7` / `#ffb74d` | HRV activity colors |
 | `activity.radiator.color` | `#ff9d45` | Color for switch `on` or climate `hvac_action: heating` intervals |
 | `activity.target_temperature.enabled` | `true` | Draw the matching climate setpoint while activity mode is enabled: temperature on temperature graph, humidity on humidity graph when supported |
 | `activity.target_temperature.color` | `#66bb6a` | Target setpoint line color |
@@ -153,7 +155,6 @@ AC, radiator and HRV accept both `switch` and `climate` entities. Switch shading
 ```yaml
 - id: living_room
   name: Living room
-  icon: mdi:sofa
   climate: climate.living_room
   sensors:
     temperature: sensor.living_room_temperature
@@ -176,7 +177,6 @@ Common room options:
 | --- | --- |
 | `id` | Unique room ID used by local UI state |
 | `name` | Display name |
-| `icon` | Optional room/header icon |
 | `climate` | Main Home Assistant climate entity |
 | `sensors` | Sensor definitions |
 | `ac` | Optional AC entity (`switch` or `climate`) shown as a device icon |

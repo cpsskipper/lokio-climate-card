@@ -39,8 +39,8 @@ Enable **Issues** in the repository settings. The included HACS validation workf
 After pushing the repository, create a GitHub Release:
 
 ```text
-Tag: v0.3.17
-Title: Lokio Climate Card v0.3.17
+Tag: v1.0.0
+Title: Lokio Climate Card v1.0.0
 ```
 
 Do not create only a tag if you want HACS to treat it as a release version; publish an actual GitHub Release.
@@ -85,7 +85,7 @@ to:
 Then register:
 
 ```yaml
-url: /local/lokio-climate-card.js?v=0.3.17
+url: /local/lokio-climate-card.js?v=1.0.0
 type: module
 ```
 
@@ -100,6 +100,6 @@ For the next release:
 3. update `CHANGELOG.md`;
 4. run `npm run check`;
 5. commit and push;
-6. publish a new GitHub Release, for example `v0.3.17`.
+6. publish a new GitHub Release, for example `v1.0.0`.
 
 HACS will then expose the new release as an available update.
