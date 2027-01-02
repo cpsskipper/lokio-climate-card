@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.8-beta.1
+
+- Merge the 0.4.7-beta.5 Canvas/diagnostic changes from dev with the underfloor-heating changes from main.
+- Preserve Canvas as the default, 8.5% horizontal fades, existing SVG and hidden/disabled diagnostic modes.
+- Render dedicated floor activity intervals in both Canvas and SVG with the same area clipping and timeline.
+- Add optional underfloor heating devices (switch/climate) beside the radiator, with configurable MDI icon and optional current temperature beneath it. Device taps open Home Assistant More Info.
+- Add a dedicated floor-temperature sensor metric with the existing graph and long-press behavior. Prefer an explicit numeric sensor; otherwise use the floor climate entity’s current_temperature attribute, including historical attribute changes.
+- Add optional floor-only activity shading, clipped below the floor temperature line. Other device overlays and the main thermostat setpoint are excluded from this metric.
+- Keep existing rooms and graphs unchanged, load floor history on demand, and wrap the sensor row on narrow cards with floor temperature.
+- Add regression tests and configuration examples.
+- Add integrated floor/Canvas/diagnostic regression tests.
+
 ## 0.4.7
 
 - Add optional underfloor heating devices (switch/climate) beside the radiator, with configurable MDI icon and optional current temperature beneath it. Device taps open Home Assistant More Info.
@@ -7,6 +19,37 @@
 - Add optional floor-only activity shading, clipped below the floor temperature line. Other device overlays and the main thermostat setpoint are excluded from this metric.
 - Keep existing rooms and graphs unchanged, load floor history on demand, and wrap the sensor row on narrow cards with floor temperature.
 - Add regression tests and configuration examples.
+
+## 0.4.7-beta.5
+
+- Halve Canvas horizontal edge fading from 17% to 8.5% of graph width per side (gradient stops 0.085 and 0.915), for the metric line and ordinary area fill.
+- Keep Canvas as the default. Preserve vertical fading, activity shading, target lines, stroke widths, colors, DPR sizing, layout, and legacy SVG rendering.
+- Add regression assertions for both Canvas edge gradients and unchanged SVG/vertical fade stops.
+
+## 0.4.7-beta.4
+
+- Make Canvas the default; retain SVG and diagnostic modes.
+- Restore edge and bottom fading with Canvas gradients and bitmap compositing.
+- Use CSS-pixel stroke widths and DPR-aware sizing with resize redraw.
+- Beta.4 visual changes require Android device testing.
+
+## 0.4.7-beta.3
+
+- Add disabled renderer for diagnostics without history requests, graph calculations or refresh timer.
+- Expose registered component version via static getter.
+- Retain SVG default and existing hidden/canvas modes.
+
+## 0.4.7-beta.2
+
+- Keep Canvas mounted during history updates and patch graph labels in place.
+- Add hidden renderer diagnostic: compute history and graph data without painting or changing graph DOM.
+- Fix graph container height in diagnostic modes; SVG default unchanged.
+
+## 0.4.7-beta.1
+
+- Add opt-in `graph.renderer: canvas` for diagnosing Android WebView SVG rendering artifacts.
+- Keep SVG as the default. Canvas uses the existing history and interpolation, draws native lines and clipped activity shading, and omits SVG edge masks during the beta.
+- Keep dashboard geometry and configuration compatible with 0.4.6. Android behavior is not yet verified.
 
 ## 0.4.6
 
@@ -76,6 +119,12 @@
 - No changes to activity state detection: climate activity still uses `hvac_mode`/entity state, with `hvac_action` only assisting color selection for composite modes.
 
 # Changelog
+
+## 0.4.7-beta.5
+
+- Halve Canvas horizontal edge fading from 17% to 8.5% of graph width per side (gradient stops 0.085 and 0.915), for the metric line and ordinary area fill.
+- Keep Canvas as the default. Preserve vertical fading, activity shading, target lines, stroke widths, colors, DPR sizing, layout, and legacy SVG rendering.
+- Add regression assertions for both Canvas edge gradients and unchanged SVG/vertical fade stops.
 
 
 ## 0.3.31

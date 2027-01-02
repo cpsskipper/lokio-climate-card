@@ -30,19 +30,22 @@ function harness() {
     requestAnimationFrame: () => 1,
     setInterval: () => ++intervalCount, clearInterval: () => {},
     setTimeout, clearTimeout, console: { info() {}, warn() {} },
+    Path2D: class { constructor(d) { this.d = d; } addPath(path, matrix) { this.path = path; this.matrix = matrix; } },
+    DOMMatrix: class { constructor(values) { this.values = values; } },
+    getComputedStyle: () => ({ getPropertyValue: () => "" }),
   };
   vm.runInNewContext(source, context);
   return { card: new Card(), advance: ms => { now += ms; }, now: () => now,
     intervals: () => intervalCount };
 }
 
-const setup = (activity = true) => {
+const setup = (activity = true, renderer = "svg") => {
   const h = harness();
   const t = h.now();
   const climate = "climate.vent", temp = "sensor.temp", humidity = "sensor.humidity", co2 = "sensor.co2";
   const config = {
     reset_metric_on_room_change: false,
-    graph: { refresh_seconds: 300, points: 120, activity: { enabled: activity } },
+    graph: { renderer, refresh_seconds: 300, points: 120, activity: { enabled: activity } },
     rooms: [
       { id: "one", name: "One", climate, hrv: climate, radiator: "switch.rad",
         sensors: { temperature: temp, humidity, co2 } },
@@ -391,7 +394,7 @@ function flatSetup({ history = "seed", since = 48 * 60 * MIN, value = 23.8, acti
   };
   const hass = () => ({ states: { ...states }, callApi });
   h.card.setConfig({
-    graph: { hours_to_show: 24, points: 40, smoothing: 0.8, activity: { enabled: activity } },
+    graph: { renderer: "svg", hours_to_show: 24, points: 40, smoothing: 0.8, activity: { enabled: activity } },
     rooms: [{ id: "flat", name: "Flat", climate, radiator, sensors: { temperature: sensor } }],
   });
   h.card.hass = hass();
@@ -596,6 +599,110 @@ for (const smoothing of [0, 0.1, 0.5, 0.8, 1]) {
     }
   });
 }
+
+test("Canvas is default; geometry and graph data match SVG", async () => {
+  const h = setup(true, undefined);
+  const { renderer, ...graph } = h.config.graph;
+  h.card.setConfig({ ...h.config, graph });
+  await tick();
+  assert.equal(h.card._config.graph.renderer, "canvas");
+  h.card._config.graph.renderer = "svg";
+  const svg = h.card._graphSvg("#fff");
+  assert.match(svg, /<svg class="graph-svg"/);
+  assert.match(svg, /<stop offset="17%" stop-color="white" stop-opacity="1"/);
+  assert.match(svg, /<stop offset="83%" stop-color="white" stop-opacity="1"/);
+  assert.equal(h.card._canvasGraphData, null);
+
+  h.card._config.graph.renderer = "canvas";
+  const canvas = h.card._graphSvg("#fff");
+  assert.match(canvas, /<canvas class="graph-canvas"/);
+  assert.doesNotMatch(canvas, /<svg|<mask|<clipPath/);
+  const data = h.card._canvasGraphData;
+  assert.ok(data.line && data.area && data.activityRects.length && data.target.d);
+  assert.ok(svg.includes(data.line));
+  assert.ok(svg.includes(data.target.d));
+  assert.equal(data.w, 640);
+  assert.equal(data.h, 124);
+  const svgRule = /\.graph-svg \{([^}]+)\}/.exec(source)[1];
+  const canvasRule = /\.graph-canvas \{([^}]+)\}/.exec(source)[1];
+  assert.equal(canvasRule, svgRule);
+
+  const calls = [];
+  const ctx = new Proxy({}, { get: (_, name) => (...args) => { calls.push([name, ...args]); if (name === "createLinearGradient") return { addColorStop: (...stop) => calls.push(["stop", ...stop]) }; } });
+  const el = { width: 1280, height: 248, getContext: type => { assert.equal(type, "2d"); return ctx; } };
+  h.card.shadowRoot = { querySelector: selector => selector === ".graph-canvas" ? el : null };
+  h.card._drawCanvasGraph();
+  assert.ok(calls.some(([name]) => name === "clip"));
+  assert.ok(calls.some(([name]) => name === "fillRect"));
+  assert.equal(calls.filter(([name]) => name === "stroke").length, 2);
+  const count = calls.length;
+  h.card._drawCanvasGraph();
+  assert.equal(calls.length, count);
+  const gradientOffsets = recorded => {
+    const gradients = [];
+    for (const [name, offset] of recorded) {
+      if (name === "createLinearGradient") gradients.push([]);
+      if (name === "stop") gradients.at(-1).push(offset);
+    }
+    return gradients;
+  };
+  assert.deepEqual(gradientOffsets(calls), [[0, 0.085, 0.915, 1]]);
+  el.clientWidth = 400;
+  el.clientHeight = 102;
+  h.card._drawCanvasGraph();
+  assert.equal(el.width, 400);
+  assert.equal(el.height, 102);
+  assert.ok(calls.length > count);
+  calls.length = 0;
+  h.card._canvasGraphData = { ...data, activityEnabled: false, target: null };
+  h.card._drawCanvasGraph();
+  assert.deepEqual(gradientOffsets(calls), [
+    [0, 1],               // ordinary area fill
+    [0, 0.65, 1],         // unchanged vertical mask
+    [0, 0.085, 0.915, 1], // horizontal mask
+    [0, 0.085, 0.915, 1], // metric stroke
+  ]);
+});
+
+test("unknown graph renderer falls back to Canvas", () => {
+  const h = setup();
+  h.card.setConfig({ ...h.config, graph: { ...h.config.graph, renderer: "invalid" } });
+  assert.equal(h.card._config.graph.renderer, "canvas");
+  h.card.setConfig({ ...h.config, graph: { ...h.config.graph, renderer: "canvas" } });
+  assert.equal(h.card._config.graph.renderer, "canvas");
+});
+
+test("hidden mode computes graph data but returns constant placeholder", async () => {
+  const h = setup();
+  await tick();
+  h.card.setConfig({ ...h.config, graph: { ...h.config.graph, renderer: "hidden" } });
+  await tick();
+  assert.equal(h.card._config.graph.renderer, "hidden");
+  const markup = h.card._graphMarkup("#fff");
+  assert.match(markup, /graph-diagnostic-hidden/);
+  assert.doesNotMatch(markup, /<canvas|<svg|graph-time-axis/);
+  assert.ok(h.card._canvasGraphData?.line);
+  assert.equal(h.card._graphMarkup("#000"), markup);
+});
+
+test("disabled mode skips history, timer and graph computation", async () => {
+  const h = setup();
+  await tick();
+  const count = h.requests.length;
+  const intervals = h.intervals();
+  h.card.setConfig({ ...h.config, graph: { ...h.config.graph, renderer: "disabled" } });
+  h.card.hass = h.hass();
+  h.card.connectedCallback();
+  h.card._graphSvg = () => { throw Error("graph computation must not run"); };
+  await tick();
+  assert.equal(h.card.constructor.version, "0.4.8-beta.1");
+  assert.equal(h.card._config.graph.renderer, "disabled");
+  assert.equal(h.requests.length, count);
+  assert.equal(h.intervals(), intervals);
+  assert.equal(h.card._refreshTimer, null);
+  assert.equal(h.card._historyCache.size, 0);
+  assert.match(h.card._graphMarkup("#fff"), /graph-diagnostic-hidden/);
+});
 
 async function setupFloor({ climate = false, explicit = true, activity = true, visible = true, floorActivity = true } = {}) {
   const h = setup(activity);
@@ -817,4 +924,104 @@ test("climate floor remains OFF after an unavailable snapshot carrying stale hea
   assert.equal((rects.match(/<rect /g) || []).length, 1);
   // One old heating period, not an additional interval at the right edge.
   assert.match(rects, /width="320\.00"/);
+});
+
+test("merged floor renderer: Canvas uses the same floor path and clipped intervals as SVG", async () => {
+  const h = await setupFloor({ climate: true, explicit: false });
+  h.card._selectMetric("floor_temperature");
+  await tick();
+  const svg = h.card._graphSvg("#ff9d45");
+  assert.match(svg, /x="160\.00" y="0" width="320\.00".*fill="#cc5500"/);
+  assert.doesNotMatch(svg, /target-temperature-line/);
+  h.card._config.graph.renderer = "canvas";
+  const canvas = h.card._graphSvg("#ff9d45");
+  const data = h.card._canvasGraphData;
+  assert.match(canvas, /<canvas class="graph-canvas"/);
+  assert.doesNotMatch(canvas, /<svg/);
+  assert.ok(svg.includes(data.line));
+  assert.ok(svg.includes(data.area));
+  assert.equal(data.target, "");
+  assert.equal(Array.isArray(data.activityRects), true);
+  assert.deepEqual(JSON.parse(JSON.stringify(data.activityRects)), [
+    { x: 160, y: 0, width: 320, height: 124, fill: "#cc5500", opacity: 0.25 },
+  ]);
+  const calls = [];
+  const ctx = new Proxy({}, { get: (_, name) => (...args) => {
+    calls.push([name, ...args]);
+    if (name === "createLinearGradient") {
+      return { addColorStop: (...stop) => calls.push(["stop", ...stop]) };
+    }
+  }});
+  const el = { width: 640, height: 124, clientWidth: 640, clientHeight: 124, getContext: () => ctx };
+  h.card.shadowRoot = { querySelector: selector => selector === ".graph-canvas" ? el : null };
+  h.card._drawCanvasGraph();
+  const clip = calls.findIndex(([name]) => name === "clip");
+  const fill = calls.findIndex(([name, x, y, w, height]) => name === "fillRect" && x === 160 && y === 0 && w === 320 && height === 124);
+  const stroke = calls.findIndex(([name]) => name === "stroke");
+  assert.ok(clip >= 0 && fill > clip && stroke > fill);
+  assert.equal(calls.filter(([name]) => name === "stroke").length, 1);
+  assert.deepEqual(calls.filter(([name]) => name === "stop").map(([, offset]) => offset), [0, 0.085, 0.915, 1]);
+  // Metric switches back to the full room activity + room target.
+  h.card._selectMetric("temperature");
+  h.card._graphSvg("#ff9d45");
+  const ordinary = h.card._canvasGraphData;
+  assert.ok(ordinary.target?.d);
+  assert.ok(ordinary.activityRects.every(rect => rect.fill !== "#cc5500"));
+});
+
+test("merged floor renderer: Canvas gets an empty interval list when floor overlay is disabled", async () => {
+  const h = await setupFloor({ floorActivity: false });
+  h.card._selectMetric("floor_temperature");
+  await tick();
+  h.card._config.graph.renderer = "canvas";
+  h.card._graphSvg("#ff9d45");
+  const data = h.card._canvasGraphData;
+  assert.equal(Array.isArray(data.activityRects), true);
+  assert.equal(data.activityRects.length, 0);
+  assert.equal(data.activityEnabled, true);
+  assert.equal(data.target, "");
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.requests[0].id, h.floorSensor);
+});
+
+test("merged floor renderer: hidden computes floor intervals, disabled does not load floor history", async () => {
+  const h = await setupFloor({ climate: true, explicit: false });
+  h.config.graph.renderer = "hidden";
+  h.card.setConfig(h.config);
+  h.card.hass = h.hass();
+  h.card._selectMetric("floor_temperature");
+  await tick();
+  assert.match(h.card._graphMarkup("#ff9d45"), /graph-diagnostic-hidden/);
+  assert.equal(h.card._canvasGraphData.activityRects.length, 1);
+  assert.equal(h.card._canvasGraphData.activityRects[0].fill, "#cc5500");
+  assert.equal(h.card._canvasGraphData.target, "");
+  const count = h.requests.length;
+  const intervals = h.intervals();
+  h.config.graph.renderer = "disabled";
+  h.card.setConfig(h.config);
+  h.card.hass = h.hass();
+  h.card._selectMetric("temperature");
+  h.card._selectMetric("floor_temperature");
+  h.card._graphSvg = () => { throw Error("disabled: floor calculation must not run"); };
+  await tick();
+  assert.equal(h.requests.length, count);
+  assert.equal(h.intervals(), intervals);
+  assert.equal(h.card._historyCache.size, 0);
+  assert.match(h.card._graphMarkup("#ff9d45"), /graph-diagnostic-hidden/);
+  assert.equal(h.card._floorButtonTemperature(h.card._currentRoom()), "27.0 °C");
+});
+
+test("merged floor renderer: disabled master activity retains normal Canvas fill", async () => {
+  const h = await setupFloor({ activity: false });
+  h.card._selectMetric("floor_temperature");
+  await tick();
+  h.card._config.graph.renderer = "canvas";
+  h.card._graphSvg("#ff9d45");
+  const data = h.card._canvasGraphData;
+  assert.equal(data.activityEnabled, false);
+  assert.equal(Array.isArray(data.activityRects), true);
+  assert.equal(data.activityRects.length, 0);
+  assert.equal(data.target, "");
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.requests[0].id, h.floorSensor);
 });

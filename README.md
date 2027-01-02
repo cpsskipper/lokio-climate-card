@@ -2,7 +2,7 @@
 
 Standalone multi-room climate card for Home Assistant dashboards.
 
-**Current version: 0.4.7**
+**Current development version: 0.4.8-beta.1**
 
 Lokio Climate Card combines room selection, climate state, temperature/humidity/CO₂ sensors, target-temperature controls, device status and a Recorder history graph in one custom card. Selected room and graph metric are stored locally in the browser, so no helper entities or synchronization automation are required.
 
@@ -62,6 +62,17 @@ rooms:
 
 All entity IDs above are examples. Replace them with entities from your Home Assistant instance.
 
+## Experimental Canvas renderer (beta)
+
+Canvas 2D remains the default in beta.5. To select it explicitly:
+
+```yaml
+graph:
+  renderer: canvas
+```
+
+All existing history, scaling, smoothing, activity shading and target-line settings still apply. Canvas uses native gradients and bitmap compositing for edge and bottom fading, CSS-pixel stroke widths and device-pixel-ratio sizing (capped at 3). Beta.5 halves the horizontal fade zone from 17% to 8.5% of the graph width at each edge, for both the temperature/metric line and the ordinary area fill. Vertical fading, activity shading, target lines and legacy SVG are unchanged. Beta.4 Canvas passed the tablet test without rendering artifacts; the merged beta build still requires device testing. To revert, use `renderer: svg`.
+
 ## Recommended graph configuration
 
 ```yaml
@@ -102,7 +113,7 @@ Version 0.4.0 changes the way the card updates, without requiring any new YAML o
 - `refresh_seconds` (default 300, minimum 30) controls how often Recorder is refreshed, rather than refetching the whole window after every state change.
 - After the first full-window request, regular requests fetch only the recent tail with a 120-second overlap. A full-window reconciliation occurs on the next refresh after an hour; a longer inactive period can also require a full refresh. This is intended to recover delayed Recorder writes.
 - Live changes are appended while requests are running; a failed refresh retains the last cached history and backs off before retrying.
-- Repeated identical device snapshots and setpoints are compressed into transitions. Sensor history keeps its measurements and the same optional point limit/smoothing settings. The graph SVG is regenerated only when its input or rolling time window changes.
+- Repeated identical device snapshots and setpoints are compressed into transitions. Sensor history keeps its measurements and the same optional point limit/smoothing settings. The graph model is regenerated only when its input or rolling time window changes.
 
 The history cache exists only for the lifetime of the card instance, not in localStorage. Reloading the dashboard starts a new cache. Activity mode still requires additional history for configured devices, but disabled features do not make those requests.
 
@@ -148,7 +159,7 @@ While activity mode is enabled, the card draws a metric-aware climate setpoint s
 
 Optional AC colors are `on_color`, `cooling_color`, `heating_color`, `drying_color` and `fan_color`. `on_color` is used when `ac` is a switch. `activity.radiator.color` is used for both switch `on` intervals and climate `heating` intervals. HRV colors can be customized with `on_color`, `fan_color`, `cooling_color` and `heating_color`.
 
-## Underfloor heating (v0.4.7)
+## Underfloor heating (v0.4.8-beta.1)
 
 See also [examples/floor-heating.yaml](examples/floor-heating.yaml) for a complete two-room example.
 
@@ -179,7 +190,7 @@ graph:
       color: "#ff9d45"
 ```
 
-Only floor-heating intervals are shaded on the floor-temperature graph, below the temperature line. AC, radiator and HRV activity and the main room setpoint are not displayed on this graph. The floor overlay follows switch `on` or climate `heat`, `auto`, `heat_cool` modes; an explicit `off` ends activity, but `hvac_action: idle` does not. This represents enabled mode, not necessarily actual electrical consumption. Floor history is loaded only when its graph is selected; rooms without floor configuration work as before. Global `activity.enabled: false` restores the ordinary gradient fill and disables activity requests.
+Only floor-heating intervals are shaded on the floor-temperature graph, below the temperature line. Both Canvas (default) and SVG show the same clipped overlay. AC, radiator and HRV activity and the main room setpoint are not displayed on this graph. The floor overlay follows switch `on` or climate `heat`, `auto`, `heat_cool` modes; an explicit `off` ends activity, but `hvac_action: idle` does not. This represents enabled mode, not necessarily actual electrical consumption. Floor history is loaded only when its graph is selected; rooms without floor configuration work as before. Global `activity.enabled: false` restores the ordinary gradient fill and disables activity requests.
 
 ## Full room example
 
@@ -400,6 +411,8 @@ lokio-climate-card/
 │   └── INSTALLATION.md
 ├── examples/
 │   ├── custom-icons.yaml
+│   ├── diagnostic-disabled.yaml
+│   ├── diagnostic-hidden.yaml
 │   ├── floor-heating.yaml
 │   ├── full-example.yaml
 │   └── one-room.yaml
@@ -411,7 +424,9 @@ lokio-climate-card/
 ├── LICENSE
 ├── README.md
 ├── SECURITY.md
+├── TECHNICAL_SPEC.md
 ├── example-card.yaml
+├── example_2.md
 ├── hacs.json
 ├── lokio-climate-card.js
 └── package.json
@@ -432,3 +447,11 @@ MIT. See [`LICENSE`](LICENSE).
 ## Activity shading
 
 When `graph.activity.enabled: true`, climate activity is determined primarily from the climate entity state (`hvac_mode`). This avoids false gaps caused by short `hvac_action: idle` periods between heater/compressor cycles. For `auto` and `heat_cool`, `hvac_action` is used only to select the activity color; it is not treated as an on/off signal.
+
+### Beta 2 diagnostic modes
+
+`graph.renderer: canvas` retains the canvas element across history updates and patches labels in place. `graph.renderer: hidden` computes history, paths and activity data but mounts only a constant empty graph placeholder, without drawing or updating graph labels. Both modes retain the 155px graph container. Test hidden first, then canvas, keeping the dashboard unchanged.
+
+### Diagnostic modes
+
+`graph.renderer: disabled` skips history requests, graph calculations and the graph refresh timer while retaining the card layout. `hidden` still processes history. Verify the registered build in the browser console with `customElements.get("lokio-climate-card").version` (expected `0.4.8-beta.1`). Canvas is the default.
