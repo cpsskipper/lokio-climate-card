@@ -2,7 +2,7 @@
 
 Standalone multi-room climate card for Home Assistant dashboards.
 
-**Current development version: 0.4.8-beta.1**
+**Current development version: 0.4.8-beta.2**
 
 Lokio Climate Card combines room selection, climate state, temperature/humidity/CO₂ sensors, target-temperature controls, device status and a Recorder history graph in one custom card. Selected room and graph metric are stored locally in the browser, so no helper entities or synchronization automation are required.
 
@@ -16,7 +16,8 @@ Lokio Climate Card combines room selection, climate state, temperature/humidity/
 - built-in Recorder history graph with Min/Max, smoothing and time labels;
 - optional Home Assistant-style graph activity shading for AC, radiator and HRV, plus dedicated underfloor heating shading on the floor-temperature graph (`switch` or `climate`);
 - target-temperature controls, optionally hidden per room;
-- separate AC, radiator, underfloor heating and HRV/ventilation device indicators;
+- separate AC, radiator, underfloor heating and HRV/ventilation device indicators, aligned on the right of the full-width header;
+- 57 px wide target-temperature buttons (38 px high), positioned below the device indicators;
 - fixed or state-dependent MDI icons and colors;
 - lazy in-memory history cache, shared entity requests and incremental Recorder refreshes;
 - no `input_select` helpers required;
@@ -454,4 +455,4 @@ When `graph.activity.enabled: true`, climate activity is determined primarily fr
 
 ### Diagnostic modes
 
-`graph.renderer: disabled` skips history requests, graph calculations and the graph refresh timer while retaining the card layout. `hidden` still processes history. Verify the registered build in the browser console with `customElements.get("lokio-climate-card").version` (expected `0.4.8-beta.1`). Canvas is the default.
+`graph.renderer: disabled` skips history requests, graph calculations and the graph refresh timer while retaining the card layout. `hidden` still processes history. Verify the registered build in the browser console with `customElements.get("lokio-climate-card").version` (expected `0.4.8-beta.2`). Canvas is the default.

@@ -1,11 +1,11 @@
 /*
  * Lokio Climate Card
  * Standalone Lovelace climate dashboard card for Home Assistant.
- * v0.4.8-beta.1
+ * v0.4.8-beta.2
  */
 
 const CARD_TAG = "lokio-climate-card";
-const VERSION = "0.4.8-beta.1";
+const VERSION = "0.4.8-beta.2";
 
 const MODE_LABELS = {
   cool: "Охлаждение",
@@ -1838,7 +1838,10 @@ class LokioClimateCard extends HTMLElement {
     const root = this.shadowRoot;
     this._setAttr(root.querySelector(".root-card"), "style", `--climate-accent:${accent}`);
     this._setAttr(root.querySelector(".climate-icon-wrap ha-icon"), "icon", this._modeIcon(mode));
-    this._setText(root.querySelector(".status"), `${MODE_LABELS[mode] || mode || "—"} • ${ACTION_LABELS[action] || action || "—"}`);
+    const statusText = `${MODE_LABELS[mode] || mode || "—"} • ${ACTION_LABELS[action] || action || "—"}`;
+    const statusElement = root.querySelector(".status");
+    this._setText(statusElement, statusText);
+    this._setAttr(statusElement, "title", statusText);
     this._setText(root.querySelector(".preset"), PRESET_LABELS[preset] || preset || "—");
     root.querySelectorAll(".sensor").forEach((el) => {
       const metric = el.dataset.metric;
@@ -1957,16 +1960,17 @@ class LokioClimateCard extends HTMLElement {
       <style>${this._styles()}</style>
       <ha-card class="root-card${room.sensors.floor_temperature?.entity ? " has-floor-sensor" : ""}" style="--climate-accent:${accent}">
         <div class="main ${targetVisible ? "with-target" : "without-target"}${room.floor_heating ? " has-floor-heating" : ""}${room.sensors.floor_temperature?.entity ? " has-floor-sensor" : ""}">
-          <button class="header" id="header">
-            <span class="climate-icon-wrap"><ha-icon icon="${this._escape(this._modeIcon(mode))}"></ha-icon></span>
-            <span class="header-text">
-              <span class="title">${this._escape(room.name)}</span>
-              <span class="status">${this._escape(MODE_LABELS[mode] || mode || "—")} • ${this._escape(ACTION_LABELS[action] || action || "—")}</span>
-              <span class="preset">${this._escape(PRESET_LABELS[preset] || preset || "—")}</span>
-            </span>
-          </button>
-
-          <div class="devices device-count-${deviceDefs.length}">${devices}</div>
+          <div class="top${deviceDefs.length ? "" : " no-devices"}">
+            <button class="header" id="header">
+              <span class="climate-icon-wrap"><ha-icon icon="${this._escape(this._modeIcon(mode))}"></ha-icon></span>
+              <span class="header-text">
+                <span class="title">${this._escape(room.name)}</span>
+                <span class="status" title="${this._escape(MODE_LABELS[mode] || mode || "—")} • ${this._escape(ACTION_LABELS[action] || action || "—")}">${this._escape(MODE_LABELS[mode] || mode || "—")} • ${this._escape(ACTION_LABELS[action] || action || "—")}</span>
+                <span class="preset">${this._escape(PRESET_LABELS[preset] || preset || "—")}</span>
+              </span>
+            </button>
+            <div class="devices device-count-${deviceDefs.length}">${devices}</div>
+          </div>
           <div class="sensors">${sensorsHtml}</div>
           <div class="graph${this._config.graph.renderer !== "svg" ? " graph-fixed" : ""}">${this._config.graph.renderer === "canvas" ? this._canvasShell() : this._renderedGraph}</div>
 
@@ -2031,17 +2035,22 @@ class LokioClimateCard extends HTMLElement {
       }
       .main { height:100%; display:grid; column-gap:2px; row-gap:0; }
       .main.with-target {
-        grid-template-areas:"header devices target" "sensors sensors target" "graph graph target";
-        grid-template-columns:minmax(0,1fr) 73px 96px;
+        grid-template-areas:"top top" "sensors target" "graph target";
+        grid-template-columns:minmax(0,1fr) 96px;
         grid-template-rows:44px 48px 1fr;
       }
       .main.without-target {
-        grid-template-areas:"header devices" "sensors sensors" "graph graph";
-        grid-template-columns:minmax(0,1fr) auto;
+        grid-template-areas:"top" "sensors" "graph";
+        grid-template-columns:minmax(0,1fr);
         grid-template-rows:44px 48px 1fr;
       }
+      /* The top row owns the full card width; device icons never occupy
+         the room status or target-control grid area. */
+      .top { grid-area:top; display:grid; grid-template-columns:minmax(0,1fr) max-content; column-gap:8px; align-items:start; min-width:0; }
+      .top.no-devices { grid-template-columns:minmax(0,1fr); column-gap:0; }
+      .top.no-devices .devices { display:none; }
       .header {
-        grid-area:header; border:0; background:transparent; padding:0; margin:0;
+        min-width:0; width:100%; border:0; background:transparent; padding:0; margin:0;
         display:grid; grid-template-areas:"icon title" "icon status" "icon preset";
         grid-template-columns:40px minmax(0,1fr); grid-template-rows:18px 13px 13px;
         column-gap:8px; align-items:center; text-align:left; cursor:pointer;
@@ -2055,15 +2064,12 @@ class LokioClimateCard extends HTMLElement {
       .climate-icon-wrap ha-icon { width:21px; height:21px; color:var(--climate-accent); display:block; margin:0; --mdc-icon-size:21px; }
       .header-text { display:contents; }
       .title { grid-area:title; align-self:end; font-size:14px; font-weight:500; line-height:18px; color:var(--lokio-climate-text-color, var(--primary-text-color)); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-      .status { grid-area:status; font-size:10px; line-height:13px; color:var(--lokio-button-card-state-color, var(--secondary-text-color)); white-space:nowrap; }
-      .preset { grid-area:preset; font-size:10px; line-height:13px; color:var(--lokio-button-card-state-color, var(--secondary-text-color)); opacity:.8; white-space:nowrap; }
-      .devices { grid-area:devices; height:44px; display:flex; align-items:center; justify-content:center; gap:6px; transform:translateY(-6px); }
-      .without-target .devices { justify-self:end; }
+      .status { grid-area:status; font-size:10px; line-height:13px; color:var(--lokio-button-card-state-color, var(--secondary-text-color)); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .preset { grid-area:preset; font-size:10px; line-height:13px; color:var(--lokio-button-card-state-color, var(--secondary-text-color)); opacity:.8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .devices { height:44px; display:flex; align-items:center; justify-content:flex-end; justify-self:end; gap:6px; transform:translateY(-6px); }
       .devices.device-count-3 { gap:2px; }
       .device { width:30px; height:30px; padding:0; border:0; background:transparent; display:flex; align-items:center; justify-content:center; cursor:pointer; }
       .devices.device-count-3 .device { width:21px; }
-      .main.has-floor-heating.with-target { grid-template-columns:minmax(0,1fr) max-content 96px; }
-      .main.has-floor-heating .status, .main.has-floor-heating .preset { overflow:hidden; text-overflow:ellipsis; }
       .has-floor-heating .devices { gap:3px; }
       .has-floor-heating .devices .device { width:25px; flex-shrink:0; }
       .has-floor-heating .devices.device-count-4 .device { width:21px; }
@@ -2101,8 +2107,8 @@ class LokioClimateCard extends HTMLElement {
       .graph-time-axis.has-y-axis span:first-child { left:clamp(56px, var(--time-x), calc(100% - 13px)); }
       .graph-time-axis span:only-child, .graph-time-axis.has-y-axis span:only-child { left:50%; }
       .graph-empty { height:145px; display:flex; align-items:center; justify-content:center; color:var(--secondary-text-color); font-size:11px; opacity:.7; }
-      .target { grid-area:target; transform:translate(8px, -22px); height:140px; align-self:center; display:grid; grid-template-rows:38px 38px 25px 38px; row-gap:2px; justify-items:center; align-items:center; }
-      .target-btn { width:38px; height:38px; padding:0; border-radius:12px; background:var(--lokio-climate-control-background, color-mix(in srgb, var(--primary-text-color) 6%, transparent)); border:1px solid var(--lokio-climate-control-border, var(--divider-color)); box-shadow:none; cursor:pointer; display:grid; place-items:center; line-height:0; }
+      .target { grid-area:target; transform:translateX(8px); height:145px; align-self:start; display:grid; grid-template-rows:38px 38px 25px 38px; row-gap:2px; justify-items:center; align-items:center; }
+      .target-btn { width:57px; height:38px; padding:0; border-radius:12px; background:var(--lokio-climate-control-background, color-mix(in srgb, var(--primary-text-color) 6%, transparent)); border:1px solid var(--lokio-climate-control-border, var(--divider-color)); box-shadow:none; cursor:pointer; display:grid; place-items:center; line-height:0; }
       .target-btn ha-icon { width:18px; height:18px; color:var(--lokio-climate-control-icon-color, var(--secondary-text-color)); display:block; margin:0; --mdc-icon-size:18px; }
       .target-value { font-size:30px; font-weight:400; line-height:38px; color:var(--lokio-climate-text-color, var(--primary-text-color)); white-space:nowrap; }
       .difference { height:25px; min-width:55px; padding:0 8px; border-radius:12px; display:flex; align-items:center; justify-content:center; font-size:12px; font-weight:500; }

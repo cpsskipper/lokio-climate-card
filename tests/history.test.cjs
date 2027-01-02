@@ -695,7 +695,7 @@ test("disabled mode skips history, timer and graph computation", async () => {
   h.card.connectedCallback();
   h.card._graphSvg = () => { throw Error("graph computation must not run"); };
   await tick();
-  assert.equal(h.card.constructor.version, "0.4.8-beta.1");
+  assert.equal(h.card.constructor.version, "0.4.8-beta.2");
   assert.equal(h.card._config.graph.renderer, "disabled");
   assert.equal(h.requests.length, count);
   assert.equal(h.intervals(), intervals);
@@ -1024,4 +1024,53 @@ test("merged floor renderer: disabled master activity retains normal Canvas fill
   assert.equal(data.target, "");
   assert.equal(h.requests.length, 1);
   assert.equal(h.requests[0].id, h.floorSensor);
+});
+
+test("full-width header separates climate text and right-aligned device controls above targets", async () => {
+  const h = await setupFloor();
+  h.config.rooms[0].ac = "switch.ac";
+  h.states["switch.ac"] = state("on", h.now());
+  h.card.setConfig(h.config);
+  h.card.hass = h.hass();
+  await tick();
+  const root = { innerHTML: "", querySelector: () => null, querySelectorAll: () => [], getElementById: () => null };
+  h.card.shadowRoot = root;
+  h.card._render();
+  const markup = root.innerHTML.slice(root.innerHTML.indexOf("<ha-card"));
+  const head = /<div class="top">([\s\S]*?)<\/div>\s*<div class="sensors">/.exec(markup);
+  assert.ok(head, "header and devices are inside the full-width top row");
+  assert.match(head[1], /class="header" id="header"/);
+  assert.match(head[1], /class="status" title="[^"]+">/);
+  assert.match(head[1], /class="devices device-count-4"/);
+  for (const kind of ["ac", "radiator", "floor_heating", "hrv"]) assert.match(head[1], new RegExp('data-device-kind="' + kind + '"'));
+  assert.doesNotMatch(head[1], /class="target-btn"/);
+  assert.equal((markup.match(/class="target-btn"/g) || []).length, 2);
+  assert.match(head[1], /class="floor-device-temperature">27\.0 °C/);
+  assert.match(source, /\.main\.with-target\s*\{[^}]*grid-template-areas:"top top" "sensors target" "graph target";\s*grid-template-columns:minmax\(0,1fr\) 96px;/);
+  assert.match(source, /\.top \{[^}]*grid-template-columns:minmax\(0,1fr\) max-content/);
+  assert.match(source, /\.devices \{[^}]*justify-content:flex-end; justify-self:end/);
+  assert.match(source, /\.status \{[^}]*overflow:hidden; text-overflow:ellipsis/);
+  assert.doesNotMatch(source, /\.main\.has-floor-heating\.with-target\s*\{/);
+  assert.match(source, /\.target \{[^}]*align-self:start/);
+  assert.match(source, /\.target-btn \{\s*width:57px; height:38px;/);
+});
+
+test("rooms without targets or device entities retain the full-width header and graph", async () => {
+  const h = setup(false);
+  await tick();
+  const room = h.config.rooms[1];
+  delete room.hrv;
+  room.target_temperature_visible = false;
+  h.card.setConfig({ ...h.config, rooms: [room] });
+  h.card.hass = h.hass();
+  const root = { innerHTML: "", querySelector: () => null, querySelectorAll: () => [], getElementById: () => null };
+  h.card.shadowRoot = root;
+  h.card._render();
+  const markup = root.innerHTML.slice(root.innerHTML.indexOf("<ha-card"));
+  assert.match(markup, /class="main without-target"/);
+  assert.match(markup, /class="top no-devices"/);
+  assert.match(markup, /class="devices device-count-0"><\/div>/);
+  assert.doesNotMatch(markup, /class="target-btn"/);
+  assert.match(source, /\.main\.without-target\s*\{[^}]*grid-template-areas:"top" "sensors" "graph";\s*grid-template-columns:minmax\(0,1fr\);/);
+  assert.match(source, /\.top\.no-devices \.devices \{ display:none; \}/);
 });

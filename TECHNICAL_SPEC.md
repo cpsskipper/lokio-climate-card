@@ -1,14 +1,21 @@
-# Lokio Climate Card — v0.4.8-beta.1
+# Lokio Climate Card — v0.4.8-beta.2
 
 See [configuration](docs/CONFIGURATION.md) for all settings.
 
-## Merge sources
+## Previous merge sources (v0.4.8-beta.1)
 
 - dev: `0cb4300929d57ed2f7e7664188aa249e84aab806` (0.4.7-beta.5)
 - main: `216f69c558fa01a84292afce9aa8449a9ebcd4f2` (0.4.7 floor heating)
 - common ancestor: `01f4135ff722d8a0f37db724db4f1f6f34432a4e` (0.4.6)
 - 46 automated regression tests, including both rendering paths and diagnostic modes.
 - The duplicate nested copy of the old release under main is excluded from this package; all unique root project files are preserved.
+
+## Header layout (v0.4.8-beta.2)
+
+- Base: main commit `683dd872de701c5d4232ce7f0018be8119d01e25` (0.4.8-beta.1).
+- Full-width top row with independently sized header and right-aligned equipment indicators. The target column starts below it; its width remains 96 px.
+- Target buttons: 57 × 38 px. Sensor and graph rows retain their existing height and graph horizontal geometry.
+- 48 automated tests pass, including the header/target layout and rooms without target/device controls. Actual Home Assistant rendering still requires device testing.
 
 ## Diagnostic modes
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.8-beta.2
+
+- Give the room header and device indicators a full-width top row, with the indicators right-aligned above the target controls. Preserve separate layout tracks for the room status and devices so they cannot paint over each other.
+- Increase target temperature button width by 50% (38 to 57 px) without changing their height or graph width.
+- Keep both graph renderers, data/history logic and the four diagnostic modes unchanged.
+
 ## 0.4.8-beta.1
 
 - Merge the 0.4.7-beta.5 Canvas/diagnostic changes from dev with the underfloor-heating changes from main.
