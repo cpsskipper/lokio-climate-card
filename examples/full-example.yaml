@@ -14,6 +14,8 @@ room_columns: 4
 
 # Built-in Recorder graph.
 graph:
+  # canvas (default), svg (legacy), hidden or disabled (diagnostics)
+  renderer: canvas
   # Rolling history window in hours ending now, shared by all metrics.
   hours_to_show: 24
 
@@ -48,6 +50,10 @@ graph:
     radiator:
       enabled: true
       opacity: 0.12
+    floor_heating:
+      enabled: true # Shade only on the dedicated floor-temperature graph.
+      opacity: 0.12
+      color: "#ff9d45"
     hrv:
       enabled: true
       opacity: 0.10
@@ -92,6 +98,12 @@ rooms:
     # Both AC and radiator may be either switch.* or climate.* entities.
     ac: climate.living_room_ac
     radiator: switch.living_room_radiator
+    # Floor heating: switch or climate. Explicit sensor is preferred.
+    floor_heating: climate.living_room_floor
+    floor_heating_icon: mdi:heating-coil
+    floor_heating_temperature_sensor: sensor.living_room_floor_temperature
+    # false removes the temperature under the device button only.
+    floor_heating_temperature_visible: true
 
     # Optional dedicated ventilation / heat-recovery ventilator device.
     hrv: switch.living_room_hrv
@@ -116,6 +128,9 @@ rooms:
     # Example with a switch AC and a climate radiator.
     ac: switch.bedroom_ac
     radiator: climate.bedroom_radiator
+    floor_heating: switch.bedroom_floor
+    floor_heating_temperature_sensor: sensor.bedroom_floor_temperature
+    floor_heating_temperature_visible: false
     reason: input_text.bedroom_climate_reason
     target_temperature_visible: true
 

@@ -15,6 +15,7 @@
 
 ```yaml
 graph:
+  renderer: canvas
   hours_to_show: 24
   points: null
   smoothing: 0
@@ -34,6 +35,10 @@ graph:
     radiator:
       enabled: true
       opacity: 0.12
+    floor_heating:
+      enabled: true
+      opacity: 0.12
+      color: "#ff9d45"
     hrv:
       enabled: true
       opacity: 0.10
@@ -57,7 +62,7 @@ graph:
 | `vertical_axis.min` | Fixed minimum of the graph Y scale |
 | `vertical_axis.max` | Fixed maximum of the graph Y scale |
 | `refresh_seconds` | Recorder refresh interval in seconds (default 300, minimum 30); live changes are applied immediately |
-| `activity` | Optional AC/radiator/HRV activity shading; supports `switch` and `climate`; disabled by default |
+| `activity` | Optional AC/radiator/HRV and dedicated floor-heating activity shading; supports `switch` and `climate`; disabled by default |
 
 If a sensor has not changed during the graph window, the card displays a horizontal line over the known unchanged interval based on its current numeric state and `last_changed` timestamp, even when Recorder provides only one value. Unavailable or unknown states do not create synthetic current values.
 
@@ -81,7 +86,7 @@ History is requested on demand and cached per entity within the current card. Af
 
 ### Graph activity shading
 
-`graph.activity.enabled` is the master switch. It defaults to `false`; while disabled, the card does not request AC/radiator/HRV activity history or main-climate target-temperature history.
+`graph.activity.enabled` is the master switch. It defaults to `false`; while disabled, the card does not request AC/radiator/HRV/floor-heating activity history or main-climate target-temperature history.
 
 ```yaml
 graph:
@@ -97,6 +102,10 @@ graph:
     radiator:
       enabled: true
       opacity: 0.12
+    floor_heating:
+      enabled: true
+      opacity: 0.12
+      color: "#ff9d45"
       color: "#ff9d45"
     hrv:
       enabled: true
@@ -124,6 +133,9 @@ graph:
 | `activity.ac.on_color` | `#4fc3f7` | Color for `on` intervals when `ac` is a switch |
 | `activity.radiator.enabled` | `true` | Enables radiator shading when the room has `radiator` configured |
 | `activity.radiator.opacity` | `0.12` | Radiator background opacity from `0` to `1` |
+| `activity.floor_heating.enabled` | `true` | Enables shading on the floor-temperature graph only |
+| `activity.floor_heating.opacity` | `0.12` | Floor shading opacity from `0` to `1` |
+| `activity.floor_heating.color` | `#ff9d45` | Floor activity shading color |
 | `activity.hrv.enabled` | `true` | Enables HRV shading when the room has `hrv` configured |
 | `activity.hrv.opacity` | `0.10` | HRV background opacity from `0` to `1` |
 | `activity.radiator.color` | `#ff9d45` | Color for switch `on` or climate `hvac_action: heating` intervals |
@@ -149,6 +161,10 @@ AC, radiator and HRV accept both `switch` and `climate` entities. Switch shading
     co2: sensor.living_room_co2
   ac: climate.living_room_ac
   radiator: switch.living_room_radiator
+  floor_heating: climate.living_room_floor
+  floor_heating_icon: mdi:heating-coil
+  floor_heating_temperature_sensor: sensor.living_room_floor_temperature
+  floor_heating_temperature_visible: true
   hrv: switch.living_room_hrv
   reason: input_text.living_room_climate_reason
   target_temperature_visible: true
@@ -165,6 +181,10 @@ Common room options:
 | `sensors` | Sensor definitions |
 | `ac` | Optional AC entity (`switch` or `climate`) shown as a device icon |
 | `radiator` | Optional radiator entity (`switch` or `climate`) shown as a device icon |
+| `floor_heating` | Optional underfloor heating device (`switch` or `climate`); tap opens More Info |
+| `floor_heating_icon` | Fixed MDI icon, default `mdi:heating-coil` |
+| `floor_heating_temperature_sensor` | Numeric floor temperature sensor; takes precedence over climate current_temperature |
+| `floor_heating_temperature_visible` | Boolean, default `true`; controls only the temperature under the device icon |
 | `hrv` | Optional separate HRV/ventilation entity shown as a device icon |
 | `reason` | Optional entity opened by holding the header |
 | `target_temperature_visible` | Show/hide target-temperature controls |
@@ -174,6 +194,23 @@ Common room options:
 | `radiator_icons` / `radiator_colors` | Radiator icons/colors mapped by entity state |
 | `hrv_icon` / `hrv_color` | Fixed HRV icon/color override |
 | `hrv_icons` / `hrv_colors` | HRV icons/colors mapped by entity state |
+
+### Underfloor heating
+
+For a switch, configure the corresponding measured floor-temperature sensor:
+
+```yaml
+floor_heating: switch.bedroom_floor
+floor_heating_icon: mdi:heating-coil
+floor_heating_temperature_sensor: sensor.bedroom_floor_temperature
+floor_heating_temperature_visible: false
+```
+
+With a climate device, the explicit sensor is optional. The fallback reads the historical and current `current_temperature` attribute (not the target `temperature` attribute). Verify that it represents floor temperature. If it is unavailable, the metric displays a dash. A switch without a configured temperature source has no temperature metric.
+
+The dedicated `floor_temperature` sensor is automatically added. It accepts regular sensor options via `sensors.floor_temperature`; an explicit `floor_heating_temperature_sensor` overrides its entity. The toggle for temperature visibility under the device button does not hide the sensor or its graph.
+
+The device is orange during switch `on` or climate `heat`, `auto`, `heat_cool` modes, otherwise grey. With activity enabled the floor graph shows only the floor device's historical on intervals, clipped under the measured floor-temperature curve in Canvas and SVG. A climate's `idle` action does not interrupt an enabled heating mode; this is mode history, not power metering. No air-temperature target line is drawn. Neither its sensor history nor its activity history is requested until the floor graph is selected.
 
 ## Sensors
 
@@ -205,8 +242,9 @@ Extended sensor fields:
 | `icon` | Optional MDI icon override |
 | `color` | Optional sensor/graph color override |
 | `precision` | Optional number of decimal places |
+| `unit` | Optional displayed unit override |
 
-The built-in defaults are temperature `#ff9d45`, humidity `#4fc3f7`, and CO₂ `#66bb6a`.
+The built-in defaults are temperature `#ff9d45`, humidity `#4fc3f7`, CO₂ `#66bb6a`, and floor temperature `#ff9d45` (`mdi:heating-coil`).
 
 ### `room_columns`
 

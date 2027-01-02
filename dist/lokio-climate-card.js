@@ -1,11 +1,11 @@
 /*
  * Lokio Climate Card
  * Standalone Lovelace climate dashboard card for Home Assistant.
- * v0.4.7-beta.5
+ * v0.4.8-beta.1
  */
 
 const CARD_TAG = "lokio-climate-card";
-const VERSION = "0.4.7-beta.5";
+const VERSION = "0.4.8-beta.1";
 
 const MODE_LABELS = {
   cool: "Охлаждение",
@@ -62,6 +62,7 @@ const SENSOR_META = {
   temperature: { icon: "mdi:thermometer", color: "#ff9d45", digits: 1, fallbackUnit: "°C" },
   humidity: { icon: "mdi:water-percent", color: "#4fc3f7", digits: 0, fallbackUnit: "%" },
   co2: { icon: "mdi:molecule-co2", color: "#66bb6a", digits: 0, fallbackUnit: "ppm" },
+  floor_temperature: { icon: "mdi:heating-coil", color: "#ff9d45", digits: 1, fallbackUnit: "°C" },
 };
 
 class LokioClimateCard extends HTMLElement {
@@ -74,11 +75,12 @@ class LokioClimateCard extends HTMLElement {
     this._selectedMetric = "temperature";
     this._history = [];
     this._historyLoading = false;
-    this._activityHistory = { ac: [], radiator: [], hrv: [], target: [] };
+    this._activityHistory = { ac: [], radiator: [], hrv: [], floor_heating: [], target: [] };
     this._activityHistoryRoomId = null;
     // One cache per entity and data type, shared by every room in this card.
     this._historyCache = new Map();
     this._activityHistoryByRoom = new Map();
+    this._floorActivityHistoryByRoom = new Map();
     this._emptyRows = [];
     this._renderQueued = false;
     this._renderRoom = null;
@@ -136,6 +138,12 @@ class LokioClimateCard extends HTMLElement {
             color: "#ff9d45",
             ...(activityConfig.radiator || {}),
           },
+          floor_heating: {
+            enabled: true,
+            opacity: 0.12,
+            color: "#ff9d45",
+            ...(activityConfig.floor_heating || {}),
+          },
           hrv: {
             enabled: true,
             opacity: 0.10,
@@ -162,9 +170,10 @@ class LokioClimateCard extends HTMLElement {
     // Configuration changes invalidate requests from the previous configuration.
     this._historyCache = new Map();
     this._activityHistoryByRoom = new Map();
+    this._floorActivityHistoryByRoom = new Map();
     this._history = this._emptyRows;
     this._historyLoading = false;
-    this._activityHistory = { ac: [], radiator: [], hrv: [], target: [] };
+    this._activityHistory = { ac: [], radiator: [], hrv: [], floor_heating: [], target: [] };
     this._activityHistoryRoomId = null;
     this._renderRoom = null;
     this._graphCache = null;
@@ -272,8 +281,21 @@ class LokioClimateCard extends HTMLElement {
       sensors[metric] = typeof value === "string" ? { entity: value } : { ...value };
     }
 
+    // The explicit floor sensor wins; otherwise use a configured floor metric,
+    // or the climate entity's current_temperature attribute (never its setpoint).
+    if (room.floor_heating_temperature_sensor) {
+      sensors.floor_temperature = {
+        ...(sensors.floor_temperature || {}),
+        entity: room.floor_heating_temperature_sensor,
+      };
+      delete sensors.floor_temperature.attribute;
+    } else if (!sensors.floor_temperature?.entity &&
+        this._entityDomain(room.floor_heating) === "climate") {
+      sensors.floor_temperature = { entity: room.floor_heating, attribute: "current_temperature" };
+    }
     return {
       target_temperature_visible: true,
+      floor_heating_temperature_visible: true,
       ...room,
       sensors,
     };
@@ -325,9 +347,47 @@ class LokioClimateCard extends HTMLElement {
     return this._config?.rooms?.find((r) => r.id === this._selectedRoomId) || this._config?.rooms?.[0];
   }
 
+  _selectedSensorConfig() {
+    return this._currentRoom()?.sensors?.[this._selectedMetric];
+  }
+
   _selectedSensorEntity() {
-    const room = this._currentRoom();
-    return room?.sensors?.[this._selectedMetric]?.entity || null;
+    return this._selectedSensorConfig()?.entity || null;
+  }
+
+  _sensorKind(sensor) {
+    return sensor?.attribute === "current_temperature" ? "sensor:current_temperature" : "sensor";
+  }
+
+  _isSensorKind(kind) {
+    return kind === "sensor" || kind === "sensor:current_temperature";
+  }
+
+  _selectedSensorEntry() {
+    const sensor = this._selectedSensorConfig();
+    return this._entry(sensor?.entity, this._sensorKind(sensor));
+  }
+
+  _sensorState(sensor) {
+    const raw = this._entity(sensor?.entity);
+    if (!raw || this._sensorKind(sensor) === "sensor") return raw;
+    const value = ["unknown", "unavailable"].includes(raw.state)
+      ? NaN : this._numeric(raw.attributes?.current_temperature);
+    const entry = this._historyCache.get(this._historyKey(sensor.entity, this._sensorKind(sensor)));
+    // Climate last_changed describes the HVAC mode, not the temperature.
+    // Keep the last observed temperature timestamp across unrelated updates.
+    const since = entry?.lastLive?.v === value
+      ? new Date(entry.lastLive.t).toISOString()
+      : raw.last_updated || raw.last_changed;
+    return {
+      state: value,
+      last_changed: since,
+      attributes: { unit_of_measurement: raw.attributes?.temperature_unit || this._hass?.config?.unit_system?.temperature },
+    };
+  }
+
+  _floorButtonTemperature(room) {
+    return this._formatSensor("floor_temperature", room.sensors?.floor_temperature);
   }
 
   _selectRoom(roomId) {
@@ -392,8 +452,11 @@ class LokioClimateCard extends HTMLElement {
       ? (row.last_changed || row.last_updated || fallbackTime)
       : (row.last_updated || row.last_changed || fallbackTime));
     if (!Number.isFinite(t)) return null;
-    if (kind === "sensor") {
-      const v = this._numeric(row.state);
+    if (this._isSensorKind(kind)) {
+      const v = kind === "sensor"
+        ? this._numeric(row.state)
+        : ["unknown", "unavailable"].includes(row.state)
+          ? NaN : this._numeric(row.attributes?.current_temperature);
       return Number.isFinite(v) ? { t, v } : null;
     }
     return {
@@ -407,7 +470,7 @@ class LokioClimateCard extends HTMLElement {
 
   _sameRow(a, b, kind) {
     if (!a || !b) return false;
-    if (kind === "sensor") return a.v === b.v;
+    if (this._isSensorKind(kind)) return a.v === b.v;
     return a.state === b.state && a.action === b.action &&
       Object.is(a.temperature, b.temperature) && Object.is(a.humidity, b.humidity);
   }
@@ -421,7 +484,7 @@ class LokioClimateCard extends HTMLElement {
       if (result.length && result[result.length - 1].t === row.t) result[result.length - 1] = row;
       else result.push(row);
     }
-    return kind === "sensor" ? result : this._compactRows(result, kind);
+    return this._isSensorKind(kind) ? result : this._compactRows(result, kind);
   }
 
   _compactRows(rows, kind) {
@@ -464,7 +527,7 @@ class LokioClimateCard extends HTMLElement {
     if (!newRows.length) return this._trimRows(oldRows, now);
     // Fast path for chronological live changes, avoiding a sort of the history.
     if (!oldRows.length || newRows[0].t > oldRows[oldRows.length - 1].t) {
-      const rows = newRows.filter((row, i) => kind === "sensor" ||
+      const rows = newRows.filter((row, i) => this._isSensorKind(kind) ||
         !this._sameRow(i ? newRows[i - 1] : oldRows[oldRows.length - 1], row, kind));
       return this._trimRows(rows.length ? oldRows.concat(rows) : oldRows, now);
     }
@@ -511,7 +574,8 @@ class LokioClimateCard extends HTMLElement {
     const start = new Date(startMs);
     const end = new Date(now);
     const kind = entry.kind;
-    const includeAttributes = kind === "state" && this._entityDomain(entry.entityId) !== "switch";
+    const includeAttributes = kind === "sensor:current_temperature" ||
+      (kind === "state" && this._entityDomain(entry.entityId) !== "switch");
     const request = this._fetchHistoryRows(entry.entityId, start, end, includeAttributes);
     entry.pending = request;
     request.then((rawRows) => {
@@ -553,6 +617,12 @@ class LokioClimateCard extends HTMLElement {
   _activityEntries(room) {
     if (!room || !this._activityEnabled()) return {};
     const cfg = this._config.graph.activity;
+    // The floor graph shows only its own heating periods. Do not fetch
+    // unrelated devices or the room's air-temperature setpoint for it.
+    if (this._selectedMetric === "floor_temperature") {
+      return { floor_heating: cfg.floor_heating?.enabled !== false
+        ? this._entry(room.floor_heating, "state") : null };
+    }
     return {
       ac: cfg.ac?.enabled !== false ? this._entry(room.ac, "state") : null,
       radiator: cfg.radiator?.enabled !== false ? this._entry(room.radiator, "state") : null,
@@ -563,7 +633,7 @@ class LokioClimateCard extends HTMLElement {
 
   _refreshSelected() {
     if (!this._hass || !this._config || !this.isConnected || this._config.graph.renderer === "disabled") return;
-    const sensor = this._entry(this._selectedSensorEntity(), "sensor");
+    const sensor = this._selectedSensorEntry();
     const devices = this._activityEntries(this._currentRoom());
     // The same climate can supply HRV activity and target attributes; the
     // cache and in-flight request are shared across roles and across rooms.
@@ -624,7 +694,7 @@ class LokioClimateCard extends HTMLElement {
   _syncHistory() {
     if (!this._config || this._config.graph.renderer === "disabled") return;
     const room = this._currentRoom();
-    const sensor = this._entry(this._selectedSensorEntity(), "sensor");
+    const sensor = this._selectedSensorEntry();
     const rows = sensor?.rows || this._emptyRows;
     const loading = Boolean(sensor?.pending);
     let dirty = this._history !== rows || this._historyLoading !== loading;
@@ -632,18 +702,23 @@ class LokioClimateCard extends HTMLElement {
     this._historyLoading = loading;
     if (room && this._activityEnabled()) {
       const entries = this._activityEntries(room);
-      const sources = [entries.ac?.rows, entries.radiator?.rows, entries.hrv?.rows, entries.target?.rows];
-      let cached = this._activityHistoryByRoom.get(room.id);
+      const sources = [entries.ac?.rows, entries.radiator?.rows, entries.hrv?.rows,
+        entries.floor_heating?.rows, entries.target?.rows];
+      // Distinguish the floor-only projection from the ordinary room graph.
+      const cache = this._selectedMetric === "floor_temperature"
+        ? this._floorActivityHistoryByRoom : this._activityHistoryByRoom;
+      let cached = cache.get(room.id);
       if (!cached || sources.some((source, i) => source !== cached.sources[i])) {
         const projected = {
           ac: this._activityProjection(entries.ac),
           radiator: this._activityProjection(entries.radiator),
           hrv: this._activityProjection(entries.hrv),
+          floor_heating: this._activityProjection(entries.floor_heating),
           target: this._targetProjection(entries.target),
         };
         const unchanged = cached && Object.keys(projected).every((key) => projected[key] === cached.history[key]);
         cached = { sources, history: unchanged ? cached.history : projected };
-        this._activityHistoryByRoom.set(room.id, cached);
+        cache.set(room.id, cached);
       }
       dirty ||= this._activityHistory !== cached.history || this._activityHistoryRoomId !== room.id;
       this._activityHistory = cached.history;
@@ -716,6 +791,17 @@ class LokioClimateCard extends HTMLElement {
 
       flush();
     };
+
+    if (this._selectedMetric === "floor_temperature") {
+      if (cfg.floor_heating?.enabled !== false && room.floor_heating) {
+        const opacity = Math.max(0, Math.min(1, Number(cfg.floor_heating?.opacity) || 0));
+        addIntervals(this._activityHistory.floor_heating, (row) =>
+          this._floorIsOn(row.state, row.domain)
+            ? { color: cfg.floor_heating.color || "#ff9d45", opacity } : null);
+      }
+      if (asData) return rects;
+      return rects.length ? `<g class="activity-layer" pointer-events="none">${rects.join("")}</g>` : "";
+    }
 
     if (cfg.ac?.enabled !== false && room.ac) {
       const opacity = Math.max(0, Math.min(1, Number(cfg.ac?.opacity) || 0));
@@ -887,7 +973,7 @@ class LokioClimateCard extends HTMLElement {
   }
 
   _formatSensor(metric, sensorConfig) {
-    const st = this._entity(sensorConfig?.entity);
+    const st = this._sensorState(sensorConfig);
     const value = this._numeric(st?.state);
     if (!Number.isFinite(value)) return "—";
     const meta = SENSOR_META[metric] || {};
@@ -904,10 +990,17 @@ class LokioClimateCard extends HTMLElement {
     return MODE_COLORS[state] || MODE_COLORS.off;
   }
 
+  _floorIsOn(state, domain) {
+    if (domain === "climate") return ["heat", "auto", "heat_cool"].includes(state);
+    return domain === "switch" && state === "on";
+  }
+
   _deviceIcon(room, kind) {
     const entityId = room?.[kind];
     const st = this._entity(entityId);
     const state = st?.state || "off";
+
+    if (kind === "floor_heating") return room.floor_heating_icon || "mdi:heating-coil";
 
     if (kind === "radiator") {
       const defaults = { on: "mdi:radiator", off: "mdi:radiator", heat: "mdi:radiator", auto: "mdi:radiator" };
@@ -940,6 +1033,10 @@ class LokioClimateCard extends HTMLElement {
     const entityId = room?.[kind];
     const st = this._entity(entityId);
     const state = st?.state || "off";
+
+    if (kind === "floor_heating") {
+      return this._floorIsOn(state, this._entityDomain(entityId)) ? "#ff9d45" : "#9aa0a6";
+    }
 
     if (kind === "radiator") {
       const defaults = { on: "#ff9d45", off: "#9aa0a6", heat: "#ff9d45", auto: "#ff9d45" };
@@ -1296,7 +1393,7 @@ class LokioClimateCard extends HTMLElement {
     // establish the interval during which the value has remained constant.
     // Extend only that verified interval; do not make up earlier values or
     // replace a real varying history. These are display endpoints only.
-    const liveSensor = this._entity(this._selectedSensorEntity());
+    const liveSensor = this._sensorState(this._selectedSensorConfig());
     const liveValue = this._numeric(liveSensor?.state);
     const liveSince = Date.parse(liveSensor?.last_changed);
     const agreesWithHistory = !points.length || points[points.length - 1].v === liveValue;
@@ -1437,7 +1534,7 @@ class LokioClimateCard extends HTMLElement {
     const area = `${line} L${last.x.toFixed(1)},${h} L${first.x.toFixed(1)},${h} Z`;
     const metricMeta = SENSOR_META[this._selectedMetric] || {};
     const sensor = this._currentRoom()?.sensors?.[this._selectedMetric];
-    const state = this._entity(sensor?.entity);
+    const state = this._sensorState(sensor);
     const unit = sensor?.unit ?? state?.attributes?.unit_of_measurement ?? metricMeta.fallbackUnit ?? "";
     const digits = Number.isInteger(sensor?.precision) ? sensor.precision : (metricMeta.digits ?? 1);
     const formatValue = (value) => {
@@ -1651,11 +1748,11 @@ class LokioClimateCard extends HTMLElement {
     for (const [metric, sensor] of Object.entries(room.sensors || {})) {
       values.push(this._formatSensor(metric, sensor));
       if (metric === this._selectedMetric) {
-        const entity = this._entity(sensor.entity);
+        const entity = this._sensorState(sensor);
         values.push(entity?.attributes?.unit_of_measurement, entity?.state, entity?.last_changed);
       }
     }
-    for (const kind of ["ac", "radiator", "hrv"]) {
+    for (const kind of ["ac", "radiator", "floor_heating", "hrv"]) {
       if (room[kind]) values.push(this._entity(room[kind])?.state);
     }
     for (const r of this._config.rooms) {
@@ -1676,7 +1773,7 @@ class LokioClimateCard extends HTMLElement {
     const targetKey = ["temperature", "humidity"].includes(this._selectedMetric) ? this._selectedMetric : null;
     const target = this._activityEnabled() && this._config.graph.activity.target_temperature.enabled !== false && targetKey
       ? attrs[targetKey] : null;
-    const sensorState = this._entity(sensor?.entity);
+    const sensorState = this._sensorState(sensor);
     const key = [room, this._selectedMetric, color, this._history,
       this._activityEnabled() ? this._activityHistory : null, target,
       sensor?.unit ?? sensorState?.attributes?.unit_of_measurement,
@@ -1753,6 +1850,9 @@ class LokioClimateCard extends HTMLElement {
       const icon = el.querySelector("ha-icon");
       this._setAttr(icon, "icon", this._deviceIcon(room, kind));
       this._setAttr(icon, "style", `color:${this._deviceColor(room, kind)}`);
+      if (kind === "floor_heating" && room.floor_heating_temperature_visible !== false) {
+        this._setText(el.querySelector(".floor-device-temperature"), this._floorButtonTemperature(room));
+      }
     });
     if (room.target_temperature_visible !== false) {
       this._setText(root.querySelector(".target-value"), Number.isFinite(target) ? `${target.toFixed(1)}°C` : "—");
@@ -1822,7 +1922,7 @@ class LokioClimateCard extends HTMLElement {
       const icon = sensor.icon || meta.icon || "mdi:gauge";
       const color = sensor.color || meta.color || "var(--primary-color)";
       return `
-        <button class="sensor ${active ? "active" : ""}" data-metric="${this._escape(metric)}" data-entity="${this._escape(sensor.entity)}" style="--sensor-color:${color}">
+        <button class="sensor ${active ? "active" : ""}" data-metric="${this._escape(metric)}" data-entity="${this._escape(sensor.entity)}" style="--sensor-color:${color}"${metric === "floor_temperature" ? ' title="Температура тёплого пола" aria-label="График температуры тёплого пола"' : ''}>
           <ha-icon icon="${this._escape(icon)}"></ha-icon>
           <span>${this._escape(this._formatSensor(metric, sensor))}</span>
         </button>`;
@@ -1831,9 +1931,14 @@ class LokioClimateCard extends HTMLElement {
     const deviceDefs = [
       { kind: "ac", entity: room.ac, title: "Кондиционер" },
       { kind: "radiator", entity: room.radiator, title: "Радиатор" },
+      { kind: "floor_heating", entity: room.floor_heating, title: "Тёплый пол" },
       { kind: "hrv", entity: room.hrv, title: "Вентиляция / HRV" },
     ].filter((item) => Boolean(item.entity));
-    const devices = deviceDefs.map((item, index) => `${index ? '<span class="device-separator"></span>' : ''}<button class="device" data-device-kind="${item.kind}" data-device-entity="${this._escape(item.entity)}" title="${this._escape(item.title)}"><ha-icon icon="${this._escape(this._deviceIcon(room, item.kind))}" style="color:${this._deviceColor(room, item.kind)}"></ha-icon></button>`).join("");
+    const devices = deviceDefs.map((item, index) => {
+      const floor = item.kind === "floor_heating";
+      const floorTemp = floor && room.floor_heating_temperature_visible !== false && room.sensors.floor_temperature?.entity;
+      return `${index ? '<span class="device-separator"></span>' : ''}<button class="device${floorTemp ? " floor-with-temperature" : ""}" data-device-kind="${item.kind}" data-device-entity="${this._escape(item.entity)}" title="${this._escape(item.title)}"><ha-icon icon="${this._escape(this._deviceIcon(room, item.kind))}" style="color:${this._deviceColor(room, item.kind)}"></ha-icon>${floorTemp ? `<span class="floor-device-temperature">${this._escape(this._floorButtonTemperature(room))}</span>` : ""}</button>`;
+    }).join("");
 
     const roomButtons = this._config.rooms.length > 1 ? `
       <div class="room-grid" style="--room-columns:${Math.max(1, Math.min(8, Math.round(Number(this._config.room_columns) || 4)))}">
@@ -1850,8 +1955,8 @@ class LokioClimateCard extends HTMLElement {
 
     this.shadowRoot.innerHTML = `
       <style>${this._styles()}</style>
-      <ha-card class="root-card" style="--climate-accent:${accent}">
-        <div class="main ${targetVisible ? "with-target" : "without-target"}">
+      <ha-card class="root-card${room.sensors.floor_temperature?.entity ? " has-floor-sensor" : ""}" style="--climate-accent:${accent}">
+        <div class="main ${targetVisible ? "with-target" : "without-target"}${room.floor_heating ? " has-floor-heating" : ""}${room.sensors.floor_temperature?.entity ? " has-floor-sensor" : ""}">
           <button class="header" id="header">
             <span class="climate-icon-wrap"><ha-icon icon="${this._escape(this._modeIcon(mode))}"></ha-icon></span>
             <span class="header-text">
@@ -1912,7 +2017,7 @@ class LokioClimateCard extends HTMLElement {
 
   _styles() {
     return `
-      :host { display:block; isolation:isolate; }
+      :host { display:block; isolation:isolate; container-type:inline-size; }
       * { box-sizing:border-box; }
       button { font:inherit; color:inherit; -webkit-tap-highlight-color:transparent; }
       .root-card {
@@ -1957,6 +2062,20 @@ class LokioClimateCard extends HTMLElement {
       .devices.device-count-3 { gap:2px; }
       .device { width:30px; height:30px; padding:0; border:0; background:transparent; display:flex; align-items:center; justify-content:center; cursor:pointer; }
       .devices.device-count-3 .device { width:21px; }
+      .main.has-floor-heating.with-target { grid-template-columns:minmax(0,1fr) max-content 96px; }
+      .main.has-floor-heating .status, .main.has-floor-heating .preset { overflow:hidden; text-overflow:ellipsis; }
+      .has-floor-heating .devices { gap:3px; }
+      .has-floor-heating .devices .device { width:25px; flex-shrink:0; }
+      .has-floor-heating .devices.device-count-4 .device { width:21px; }
+      .has-floor-heating .devices .floor-with-temperature, .has-floor-heating .devices.device-count-4 .floor-with-temperature { position:relative; width:46px; height:44px; }
+      .floor-device-temperature { position:absolute; top:calc(50% + 11px); left:50%; transform:translateX(-50%); font-size:10px; line-height:11px; white-space:nowrap; color:var(--lokio-climate-text-color, var(--primary-text-color)); pointer-events:none; }
+      .main.has-floor-sensor .sensors { gap:7px; flex-wrap:wrap; align-content:center; }
+      .main.has-floor-sensor .sensor { grid-template-columns:18px auto; column-gap:3px; }
+      @container (max-width:430px) {
+        .root-card.has-floor-sensor { height:252px; }
+        .main.has-floor-sensor { grid-template-rows:44px 70px 1fr; }
+        .main.has-floor-sensor .sensors { gap:0 7px; }
+      }
       .device ha-icon { width:21px; height:21px; display:block; margin:0; --mdc-icon-size:21px; }
       .device-separator { width:1px; height:18px; background:var(--lokio-climate-control-border, var(--divider-color)); opacity:.8; }
       .sensors { grid-area:sensors; position:relative; z-index:2; transform:translateY(-5px); display:flex; align-items:center; gap:12px; min-width:0; overflow:visible; }

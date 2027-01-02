@@ -34,7 +34,11 @@ graph:
     max: null
   refresh_seconds: 300
   activity:
-    enabled: false
+    enabled: true
+    floor_heating:
+      enabled: true
+      opacity: 0.12
+      color: "#ff9d45"
 
 rooms:
   # ---------------------------------------------------------------------------
@@ -68,6 +72,10 @@ rooms:
     # Optional device icons shown on the right side of the header.
     ac: climate.living_room_ac
     radiator: switch.living_room_radiator
+    floor_heating: climate.living_room_floor
+    floor_heating_icon: mdi:heating-coil
+    floor_heating_temperature_sensor: sensor.living_room_floor_temperature
+    floor_heating_temperature_visible: true
     hrv: switch.living_room_hrv
 
     # Optional entity opened by holding the card header.
